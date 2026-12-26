@@ -13,6 +13,7 @@ const FALLBACK_ART: Record<ContentType, string> = {
   webnovel: '/art/cover-novel.jpg',
   ebook: '/art/cover-ebook.jpg',
   manga: '/art/cover-manga.jpg',
+  webtoon: '/art/cover-manga.jpg',
 };
 
 export function BookCover({

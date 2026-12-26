@@ -534,7 +534,7 @@ export function LibraryView({
               <div className="space-y-2">
                 <span className="block text-xs font-medium text-[var(--fg-muted)]">Format</span>
                 <div className="flex flex-wrap gap-1.5">
-                  {(['all', 'webnovel', 'ebook', 'manga'] as const).map((t) => {
+                  {(['all', 'webnovel', 'ebook', 'manga', 'webtoon'] as const).map((t) => {
                     const active = typeFilter === t;
                     return (
                       <button

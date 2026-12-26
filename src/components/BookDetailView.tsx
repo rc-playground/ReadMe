@@ -121,7 +121,11 @@ export function BookDetailView({
     setSearching(true);
     setSearchError(null);
     try {
-      const matches = await searchBookChapters(book.id, searchQuery.trim());
+      const matches = await searchBookChapters(
+        book.id,
+        searchQuery.trim(),
+        Boolean(book.driveSearchIndexFileId)
+      );
       setSearchResults(matches);
     } catch (err: unknown) {
       setSearchError(err instanceof Error ? err.message : 'Search failed.');
@@ -707,6 +711,7 @@ export function BookDetailView({
                 <option value="webnovel">Web Novel</option>
                 <option value="ebook">Ebook</option>
                 <option value="manga">Manga</option>
+                <option value="webtoon">Webtoon</option>
               </select>
             </div>
           </div>
@@ -768,10 +773,11 @@ export function BookDetailView({
       >
         <div className="p-6 space-y-4">
           <h1 id="delete-book-title" className="text-base font-semibold text-[var(--fg)]">
-            Delete &ldquo;{book.title}&rdquo;?
+            Remove &ldquo;{book.title}&rdquo;?
           </h1>
           <p className="text-sm text-[var(--fg-muted)] leading-relaxed">
-            This permanently deletes the book, all {book.chapterCount} chapters, and its bookmarks.
+            This removes the book ({book.chapterCount} chapters) and its bookmarks from your ReadMe
+            library. Your files in Google Drive will stay untouched.
           </p>
           <div className="flex justify-end gap-2.5 pt-2">
             <button
@@ -789,7 +795,7 @@ export function BookDetailView({
               disabled={deleting}
               className="rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 px-4 py-2 text-sm font-semibold text-[var(--primary-fg)] cursor-pointer"
             >
-              {deleting ? 'Deleting…' : 'Delete book'}
+              {deleting ? 'Removing…' : 'Remove from library'}
             </button>
           </div>
         </div>

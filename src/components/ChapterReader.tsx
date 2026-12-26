@@ -11,6 +11,7 @@ import {
   EyeOff,
   Home,
   List,
+  Loader2,
   Minus,
   Pause,
   Plus,
@@ -18,6 +19,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { DriveAuthNeededError, fetchChapterContent } from '../api';
 import type {
   Book,
   Bookmark,
@@ -41,6 +43,7 @@ interface ChapterReaderProps {
   onUpdatePreferences: (updates: Partial<ReaderPreferences>) => void;
   onSaveBookmark: (data: { excerpt: string; note: string }) => Promise<void>;
   onDeleteBookmark: (bookmarkId: string) => Promise<void>;
+  onRequireDriveAuth: () => Promise<boolean>;
 }
 
 const FONT_CLASS_MAP: Record<ReaderFontFamily, string> = {
@@ -62,6 +65,7 @@ export function ChapterReader({
   onUpdatePreferences,
   onSaveBookmark,
   onDeleteBookmark,
+  onRequireDriveAuth,
 }: ChapterReaderProps) {
   const [showToc, setShowToc] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -72,13 +76,23 @@ export function ChapterReader({
   const [scrollProgress, setScrollProgress] = useState(0);
   const lastScrollY = useRef(0);
 
+  // Drive-backed chapter content state
+  const [loadedContent, setLoadedContent] = useState<string>(chapter.content || '');
+  const [loadedPages, setLoadedPages] = useState<string[]>(chapter.pages || []);
+  const [contentLoading, setContentLoading] = useState(false);
+  const [contentError, setContentError] = useState<string | null>(null);
+  const [needsDriveReconnect, setNeedsDriveReconnect] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
   // Bookmark form state
   const [excerpt, setExcerpt] = useState(chapterBookmark?.excerpt || '');
   const [note, setNote] = useState(chapterBookmark?.note || '');
   const [savingBookmark, setSavingBookmark] = useState(false);
 
-  // Manga display mode
-  const [mangaMode, setMangaMode] = useState<'strip' | 'single'>('strip');
+  // Manga vs Webtoon display mode (Webtoon defaults to strip; Manga defaults to single page)
+  const [mangaMode, setMangaMode] = useState<'strip' | 'single'>(() =>
+    book.contentType === 'manga' ? 'single' : 'strip'
+  );
   const [mangaPageIndex, setMangaPageIndex] = useState(0);
 
   // Text-to-Speech
@@ -96,13 +110,62 @@ export function ChapterReader({
   const nextChapter =
     currentIdx >= 0 && currentIdx < chapters.length - 1 ? chapters[currentIdx + 1] : null;
 
+  // Fetch chapter content from Google Drive when Drive-backed, else use inline content
+  useEffect(() => {
+    let cancelled = false;
+    setContentError(null);
+    setNeedsDriveReconnect(false);
+
+    if (!chapter.driveFileId) {
+      setLoadedContent(chapter.content || '');
+      setLoadedPages(chapter.pages || []);
+      setContentLoading(false);
+      return;
+    }
+
+    setContentLoading(true);
+    fetchChapterContent(chapter.id, true)
+      .then((data) => {
+        if (cancelled) return;
+        setLoadedContent(data.content || '');
+        setLoadedPages(data.pages || []);
+        setContentLoading(false);
+
+        if (nextChapter?.driveFileId) {
+          fetchChapterContent(nextChapter.id, true).catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setContentLoading(false);
+        if (err instanceof DriveAuthNeededError) {
+          setNeedsDriveReconnect(true);
+          setContentError(err.message);
+        } else {
+          setContentError(err instanceof Error ? err.message : 'Failed to load chapter.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    chapter.id,
+    chapter.driveFileId,
+    chapter.content,
+    chapter.pages,
+    nextChapter?.id,
+    nextChapter?.driveFileId,
+    reloadNonce,
+  ]);
+
   const paragraphs = useMemo(() => {
     if (chapter.chapterType === 'images') return [];
-    return (chapter.content || '')
+    return (loadedContent || '')
       .split(/\n{2,}/)
       .map((p) => p.trim())
       .filter(Boolean);
-  }, [chapter.content, chapter.chapterType]);
+  }, [loadedContent, chapter.chapterType]);
 
   // Reset scroll & stop TTS on chapter change
   useEffect(() => {
@@ -176,7 +239,7 @@ export function ChapterReader({
       setTtsPlaying(false);
       return;
     }
-    const utterance = new SpeechSynthesisUtterance(`${chapter.title}. ${chapter.content}`);
+    const utterance = new SpeechSynthesisUtterance(`${chapter.title}. ${loadedContent}`);
     utterance.rate = ttsRate;
     utterance.onend = () => setTtsPlaying(false);
     utterance.onerror = () => setTtsPlaying(false);
@@ -321,7 +384,42 @@ export function ChapterReader({
           </div>
         </div>
 
-        {chapter.chapterType === 'images' ? (
+        {contentLoading ? (
+          <div className="py-24 flex flex-col items-center justify-center gap-3">
+            <Loader2 className="w-7 h-7 animate-spin text-[#cf2925]" />
+            <p className="text-xs" style={{ color: theme.muted }}>
+              Loading chapter from Google Drive…
+            </p>
+          </div>
+        ) : contentError ? (
+          <div
+            role="alert"
+            className="rounded-xl border p-8 text-center space-y-4"
+            style={{ borderColor: theme.border, backgroundColor: theme.surface }}
+          >
+            <p className="text-sm font-medium text-rose-400">{contentError}</p>
+            {needsDriveReconnect ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await onRequireDriveAuth();
+                  if (ok) setReloadNonce((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-2 rounded-md bg-[#cf2925] hover:bg-[#b6221e] px-5 py-2.5 text-xs font-semibold text-[#fff1f2] cursor-pointer"
+              >
+                Connect Google Drive
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-xs font-medium cursor-pointer ${subtlePillBg}`}
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        ) : chapter.chapterType === 'images' ? (
           <div className="space-y-6">
             <div className="flex items-center justify-center gap-2">
               <button
@@ -331,7 +429,7 @@ export function ChapterReader({
                   mangaMode === 'strip' ? 'bg-[#cf2925] text-[#fff1f2]' : subtlePillBg
                 }`}
               >
-                Vertical strip ({chapter.pages.length})
+                Vertical strip ({loadedPages.length})
               </button>
               <button
                 type="button"
@@ -346,7 +444,7 @@ export function ChapterReader({
 
             {mangaMode === 'strip' ? (
               <div className="flex flex-col items-center gap-1">
-                {chapter.pages.map((src, idx) => (
+                {loadedPages.map((src, idx) => (
                   <img
                     key={idx}
                     src={src}
@@ -358,13 +456,13 @@ export function ChapterReader({
               </div>
             ) : (
               <div className="flex flex-col items-center space-y-4">
-                {chapter.pages[mangaPageIndex] && (
+                {loadedPages[mangaPageIndex] && (
                   <img
-                    src={chapter.pages[mangaPageIndex]}
+                    src={loadedPages[mangaPageIndex]}
                     alt={`Page ${mangaPageIndex + 1}`}
                     className="w-full max-w-3xl rounded-md cursor-pointer"
                     onClick={() =>
-                      setMangaPageIndex((i) => Math.min(chapter.pages.length - 1, i + 1))
+                      setMangaPageIndex((i) => Math.min(loadedPages.length - 1, i + 1))
                     }
                   />
                 )}
@@ -378,13 +476,13 @@ export function ChapterReader({
                     Previous page
                   </button>
                   <span>
-                    Page {mangaPageIndex + 1} of {chapter.pages.length}
+                    Page {mangaPageIndex + 1} of {loadedPages.length}
                   </span>
                   <button
                     type="button"
-                    disabled={mangaPageIndex >= chapter.pages.length - 1}
+                    disabled={mangaPageIndex >= loadedPages.length - 1}
                     onClick={() =>
-                      setMangaPageIndex((i) => Math.min(chapter.pages.length - 1, i + 1))
+                      setMangaPageIndex((i) => Math.min(loadedPages.length - 1, i + 1))
                     }
                     className={`rounded-md px-3 py-1.5 disabled:opacity-40 cursor-pointer ${subtlePillBg}`}
                   >

@@ -1,5 +1,18 @@
-import { auth } from './firebase';
-import type { Book, ContentType, ReadingStatus, SearchMatch, UploadPreview } from './types';
+import { auth, signInWithGoogle } from './firebase';
+import {
+  clearAccessToken,
+  getAccessToken,
+  getCachedAccessToken,
+  isGsiClientConfigured,
+} from './services/googleAuth';
+import type {
+  Book,
+  ContentType,
+  DriveSyncResult,
+  ReadingStatus,
+  SearchMatch,
+  UploadPreview,
+} from './types';
 
 export interface UploadProgressState {
   phase: 'uploading' | 'updating';
@@ -13,31 +26,68 @@ interface UploadOptions {
   signal?: AbortSignal;
 }
 
-async function getAuthToken(): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('You must be signed in.');
-  return user.getIdToken();
+export class DriveAuthNeededError extends Error {
+  constructor(message = 'Please connect Google Drive to continue.') {
+    super(message);
+    this.name = 'DriveAuthNeededError';
+  }
 }
 
-async function authHeaders(): Promise<HeadersInit> {
-  const token = await getAuthToken();
-  return {
+export async function connectGoogleDriveInteractive(): Promise<boolean> {
+  if (isGsiClientConfigured()) {
+    await getAccessToken({ interactive: true });
+    return true;
+  }
+  const res = await signInWithGoogle();
+  if (res.error) throw new Error(res.error);
+  return Boolean(res.driveConnected);
+}
+
+async function authHeaders(includeDrive = false): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('You must be signed in.');
+  const token = await user.getIdToken();
+  const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
   };
+
+  if (includeDrive) {
+    const driveToken = getCachedAccessToken();
+    if (!driveToken) {
+      throw new DriveAuthNeededError();
+    }
+    headers['X-Drive-Token'] = driveToken;
+  }
+
+  return headers;
+}
+
+async function parseResponse<T>(res: Response, fallbackError: string): Promise<T> {
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data?.code === 'DRIVE_AUTH_REQUIRED') {
+    clearAccessToken();
+    throw new DriveAuthNeededError(data.error || 'Google Drive session expired. Please reconnect.');
+  }
+  if (!res.ok) {
+    throw new Error(data.error || fallbackError);
+  }
+  return data as T;
 }
 
 async function postFormWithProgress<T>(
   url: string,
   form: FormData,
   totalBytesEstimate: number,
+  includeDrive: boolean,
+  fallbackError: string,
   options?: UploadOptions
 ): Promise<T> {
-  const token = await getAuthToken();
+  const headers = await authHeaders(includeDrive);
 
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
-    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
 
     const emit = (state: UploadProgressState) => {
       options?.onProgress?.(state);
@@ -78,13 +128,22 @@ async function postFormWithProgress<T>(
       } catch {
         data = {};
       }
+      if (xhr.status === 401 && data?.code === 'DRIVE_AUTH_REQUIRED') {
+        clearAccessToken();
+        reject(
+          new DriveAuthNeededError(
+            typeof data.error === 'string' && data.error
+              ? data.error
+              : 'Google Drive session expired. Please reconnect.'
+          )
+        );
+        return;
+      }
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(data as T);
       } else {
         const msg =
-          typeof data.error === 'string' && data.error
-            ? data.error
-            : `Request failed (${xhr.status}).`;
+          typeof data.error === 'string' && data.error ? data.error : fallbackError;
         reject(new Error(msg));
       }
     });
@@ -123,6 +182,8 @@ export async function previewUpload(
     '/api/books/preview',
     form,
     sumFileBytes(files),
+    false,
+    'Failed to parse files.',
     options
   );
 }
@@ -156,6 +217,8 @@ export async function importBook(
     '/api/books/import',
     form,
     sumFileBytes(files),
+    true,
+    'Failed to import book.',
     options
   );
 }
@@ -172,27 +235,61 @@ export async function appendChapters(
     `/api/books/${encodeURIComponent(bookId)}/append`,
     form,
     sumFileBytes(files),
+    true,
+    'Failed to append chapters.',
     options
   );
 }
 
-export async function searchBookChapters(bookId: string, q: string): Promise<SearchMatch[]> {
+// Lightweight in-memory chapter content cache for instant prev/next navigation
+const chapterContentCache = new Map<string, { content: string; pages: string[] }>();
+
+export async function fetchChapterContent(
+  chapterId: string,
+  hasDriveFile: boolean
+): Promise<{ content: string; pages: string[] }> {
+  const cached = chapterContentCache.get(chapterId);
+  if (cached) return cached;
+
+  const res = await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/content`, {
+    headers: await authHeaders(hasDriveFile),
+  });
+
+  const data = await parseResponse<{ content: string; pages: string[] }>(
+    res,
+    'Failed to load chapter content.'
+  );
+  chapterContentCache.set(chapterId, data);
+  return data;
+}
+
+export async function searchBookChapters(
+  bookId: string,
+  q: string,
+  hasDriveSearchIndex: boolean
+): Promise<SearchMatch[]> {
   const res = await fetch(
     `/api/books/${encodeURIComponent(bookId)}/search?q=${encodeURIComponent(q)}`,
     {
-      headers: await authHeaders(),
+      headers: await authHeaders(hasDriveSearchIndex),
     }
   );
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Search failed.');
+  const data = await parseResponse<{ matches: SearchMatch[] }>(res, 'Search failed.');
   return data.matches || [];
+}
+
+export async function syncFromDrive(): Promise<DriveSyncResult> {
+  const res = await fetch('/api/drive/sync', {
+    method: 'POST',
+    headers: await authHeaders(true),
+  });
+  return parseResponse<DriveSyncResult>(res, 'Failed to sync from Google Drive.');
 }
 
 export async function deleteBookById(bookId: string): Promise<void> {
   const res = await fetch(`/api/books/${encodeURIComponent(bookId)}`, {
     method: 'DELETE',
-    headers: await authHeaders(),
+    headers: await authHeaders(false),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to delete book.');
+  await parseResponse(res, 'Failed to delete book.');
 }

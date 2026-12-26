@@ -2,7 +2,7 @@
   "entities": {
     "Book": {
       "title": "Book",
-      "description": "A novel, ebook, or manga series in the user's personal reading library.",
+      "description": "A novel, ebook, manga, or webtoon series indexed in Firestore with heavy content stored in Google Drive.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -27,8 +27,8 @@
         },
         "contentType": {
           "type": "string",
-          "description": "Format category: webnovel, ebook, or manga.",
-          "pattern": "^(webnovel|ebook|manga)$"
+          "description": "Format category: webnovel, ebook, manga, or webtoon.",
+          "pattern": "^(webnovel|ebook|manga|webtoon)$"
         },
         "status": {
           "type": "string",
@@ -41,7 +41,7 @@
         },
         "coverDataUrl": {
           "type": "string",
-          "description": "Base64 data URL or HTTPS URL for the book cover.",
+          "description": "Base64 data URL or HTTPS URL for the book cover thumbnail.",
           "maxLength": 450000
         },
         "chapterCount": {
@@ -60,6 +60,30 @@
         "totalWords": {
           "type": "integer",
           "description": "Total word count across all text chapters."
+        },
+        "driveFolderId": {
+          "type": "string",
+          "description": "Google Drive folder ID for this series.",
+          "maxLength": 128
+        },
+        "driveCategory": {
+          "type": "string",
+          "description": "Google Drive category folder name (Novels, Manga, or Webtoon).",
+          "pattern": "^(Novels|Manga|Webtoon|)$"
+        },
+        "driveSearchIndexFileId": {
+          "type": "string",
+          "description": "Google Drive file ID for search-index.json.",
+          "maxLength": 128
+        },
+        "driveMetadataFileId": {
+          "type": "string",
+          "description": "Google Drive file ID for metadata.json.",
+          "maxLength": 128
+        },
+        "processedSourceIds": {
+          "type": "array",
+          "description": "Google Drive source file IDs already ingested for this series."
         },
         "createdAt": {
           "type": "string",
@@ -91,7 +115,7 @@
     },
     "Chapter": {
       "title": "Chapter",
-      "description": "A single text or manga chapter belonging to a book (written by server ingestion).",
+      "description": "Lightweight chapter index doc pointing to full content in Google Drive (server-owned writes).",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -118,14 +142,23 @@
           "description": "Chapter content type: text or images.",
           "pattern": "^(text|images)$"
         },
+        "driveFileId": {
+          "type": "string",
+          "description": "Google Drive file ID holding the full chapter JSON.",
+          "maxLength": 128
+        },
         "content": {
           "type": "string",
-          "description": "Cleaned chapter text separated by blank lines.",
+          "description": "Optional inline chapter text for legacy books without Drive storage.",
           "maxLength": 800000
         },
         "pages": {
           "type": "array",
-          "description": "Ordered array of image data URLs for manga chapters."
+          "description": "Optional inline pages array for legacy books without Drive storage."
+        },
+        "pageCount": {
+          "type": "integer",
+          "description": "Number of image pages for manga/webtoon chapters."
         },
         "wordCount": {
           "type": "integer",
@@ -298,11 +331,11 @@
   "firestore": {
     "/books/{bookId}": {
       "schema": "Book",
-      "description": "Personal library books, web novels, and manga."
+      "description": "Personal library books, web novels, manga, and webtoons."
     },
     "/chapters/{chapterId}": {
       "schema": "Chapter",
-      "description": "Server-ingested chapters belonging to books."
+      "description": "Server-ingested chapter index documents pointing to Google Drive content."
     },
     "/bookmarks/{bookmarkId}": {
       "schema": "Bookmark",

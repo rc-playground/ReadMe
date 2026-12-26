@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -12,14 +12,18 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  CheckCircle2,
   Compass,
+  HardDrive,
   Library,
   LogOut,
   Moon,
   Plus,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Sun,
+  X,
 } from 'lucide-react';
 import {
   auth,
@@ -29,6 +33,16 @@ import {
   OperationType,
   signOutUser,
 } from './firebase';
+import {
+  connectGoogleDriveInteractive,
+  DriveAuthNeededError,
+  syncFromDrive,
+} from './api';
+import {
+  clearAccessToken,
+  hasValidAccessToken,
+  initGoogleAuth,
+} from './services/googleAuth';
 import type { Book, Bookmark, Chapter, ContentType, ReaderPreferences, ReadingStatus } from './types';
 import { DEFAULT_PREFERENCES } from './types';
 import { AuthGate } from './components/AuthGate';
@@ -57,7 +71,12 @@ function getInitialUrlParams() {
       : 'all';
   const typeParam = params.get('type');
   const type: 'all' | ContentType =
-    typeParam === 'webnovel' || typeParam === 'ebook' || typeParam === 'manga' ? typeParam : 'all';
+    typeParam === 'webnovel' ||
+    typeParam === 'ebook' ||
+    typeParam === 'manga' ||
+    typeParam === 'webtoon'
+      ? typeParam
+      : 'all';
   const sortParam = params.get('sort');
   const sort: SortKey =
     sortParam === 'updated' || sortParam === 'added' || sortParam === 'title'
@@ -87,6 +106,13 @@ export default function App() {
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [driveConnected, setDriveConnected] = useState(() => hasValidAccessToken());
+  const [syncing, setSyncing] = useState(false);
+  const [syncBanner, setSyncBanner] = useState<{
+    kind: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const autoSyncedRef = useRef(false);
 
   const [siteTheme, setSiteTheme] = useState<'dark' | 'light'>(() => {
     if (typeof window === 'undefined') return 'dark';
@@ -129,6 +155,98 @@ export default function App() {
   const [uploadModalMode, setUploadModalMode] = useState<'new' | 'append' | null>(null);
 
   const authorized = Boolean(user && isAuthorizedEmail(user.email, user.emailVerified));
+
+  useEffect(() => {
+    initGoogleAuth();
+  }, []);
+
+  const handleConnectDrive = useCallback(async (): Promise<boolean> => {
+    try {
+      const ok = await connectGoogleDriveInteractive();
+      setDriveConnected(ok || hasValidAccessToken());
+      if (ok || hasValidAccessToken()) {
+        setSyncBanner({ kind: 'success', text: 'Google Drive connected.' });
+        return true;
+      }
+      return false;
+    } catch (err: unknown) {
+      setSyncBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to connect Google Drive.',
+      });
+      return false;
+    }
+  }, []);
+
+  const runDriveSync = useCallback(
+    async (silentIfEmpty = false) => {
+      if (!hasValidAccessToken()) {
+        setDriveConnected(false);
+        if (!silentIfEmpty) {
+          const ok = await handleConnectDrive();
+          if (!ok) return;
+        } else {
+          return;
+        }
+      }
+
+      setSyncing(true);
+      if (!silentIfEmpty) setSyncBanner(null);
+
+      try {
+        const res = await syncFromDrive();
+        const totalChanges =
+          res.importedBooks +
+          res.updatedBooks +
+          res.newChapters +
+          (res.duplicatesRemoved || 0);
+        if (totalChanges > 0) {
+          const parts = [];
+          if (res.importedBooks > 0)
+            parts.push(`${res.importedBooks} new book${res.importedBooks === 1 ? '' : 's'}`);
+          if (res.updatedBooks > 0) parts.push(`${res.updatedBooks} updated`);
+          if (res.newChapters > 0)
+            parts.push(`${res.newChapters} new chapter${res.newChapters === 1 ? '' : 's'}`);
+          if ((res.duplicatesRemoved || 0) > 0)
+            parts.push(
+              `${res.duplicatesRemoved} duplicate${res.duplicatesRemoved === 1 ? '' : 's'} cleaned`
+            );
+          setSyncBanner({
+            kind: 'success',
+            text: `Drive sync complete: ${parts.join(' · ')}.`,
+          });
+        } else if (!silentIfEmpty) {
+          setSyncBanner({
+            kind: 'info',
+            text: 'Your library is already up to date with Google Drive.',
+          });
+        }
+      } catch (err: unknown) {
+        if (err instanceof DriveAuthNeededError) {
+          setDriveConnected(false);
+          if (!silentIfEmpty) {
+            setSyncBanner({ kind: 'error', text: err.message });
+          }
+        } else if (!silentIfEmpty) {
+          setSyncBanner({
+            kind: 'error',
+            text: err instanceof Error ? err.message : 'Drive sync failed.',
+          });
+        }
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [handleConnectDrive]
+  );
+
+  const handleOpenUploadModal = async (mode: 'new' | 'append') => {
+    if (!hasValidAccessToken()) {
+      const ok = await handleConnectDrive();
+      if (!ok) return;
+    }
+    setUploadModalMode(mode);
+  };
 
   // Apply site theme to root <html>
   useEffect(() => {
@@ -198,6 +316,9 @@ export default function App() {
       setAuthReady(true);
 
       if (!currentUser || !isAuthorizedEmail(currentUser.email, currentUser.emailVerified)) {
+        clearAccessToken();
+        setDriveConnected(false);
+        autoSyncedRef.current = false;
         setBooks([]);
         setBookmarks([]);
         setChapters([]);
@@ -205,6 +326,7 @@ export default function App() {
         return;
       }
 
+      setDriveConnected(hasValidAccessToken());
       setBooksLoading(true);
 
       const booksQ = query(collection(db, 'books'), where('ownerId', '==', currentUser.uid));
@@ -267,6 +389,14 @@ export default function App() {
       unsubAuth();
     };
   }, []);
+
+  // Automatic background sync check on load once Drive is connected
+  useEffect(() => {
+    if (authorized && driveConnected && !autoSyncedRef.current) {
+      autoSyncedRef.current = true;
+      runDriveSync(true);
+    }
+  }, [authorized, driveConnected, runDriveSync]);
 
   // Subscribe to chapters of the currently selected book
   useEffect(() => {
@@ -521,6 +651,7 @@ export default function App() {
         onUpdatePreferences={handleUpdatePreferences}
         onSaveBookmark={handleSaveBookmark}
         onDeleteBookmark={handleDeleteBookmark}
+        onRequireDriveAuth={handleConnectDrive}
       />
     );
   }
@@ -590,7 +721,7 @@ export default function App() {
             </nav>
           </div>
 
-          {/* Right: Fenrir Compound Search + Theme Toggle + Upload + Account */}
+          {/* Right: Fenrir Compound Search + Theme Toggle + Sync from Drive + Upload + Account */}
           <div className="flex items-center gap-2.5">
             <div className="hidden sm:flex items-center rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus-within:border-[var(--primary)] transition h-9 pl-3 pr-1">
               <Search className="w-4 h-4 text-[var(--fg-muted)] shrink-0" />
@@ -606,7 +737,7 @@ export default function App() {
                 }}
                 placeholder="Search library…"
                 aria-label="Search library"
-                className="w-36 lg:w-52 bg-transparent px-2.5 text-sm text-[var(--fg)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+                className="w-32 lg:w-48 bg-transparent px-2.5 text-sm text-[var(--fg)] placeholder:text-[var(--fg-muted)] focus:outline-none"
               />
               <button
                 type="button"
@@ -631,6 +762,19 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => runDriveSync(false)}
+              disabled={syncing}
+              className="inline-flex items-center gap-1.5 h-9 rounded-md border border-[var(--input-border)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-3 text-sm font-medium text-[var(--fg)] transition cursor-pointer disabled:opacity-60"
+              title="Sync your ReadMe Google Drive folder"
+            >
+              <RefreshCw
+                className={`w-4 h-4 text-[var(--primary)] ${syncing ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden xl:inline">{syncing ? 'Syncing…' : 'Sync Drive'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setSiteTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
               className="w-9 h-9 rounded-md border border-[var(--input-border)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] inline-flex items-center justify-center text-[var(--fg-secondary)] hover:text-[var(--fg)] transition cursor-pointer"
               title={siteTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
@@ -641,7 +785,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setUploadModalMode('new')}
+              onClick={() => handleOpenUploadModal('new')}
               className="inline-flex items-center gap-1.5 h-9 rounded-md border border-[var(--input-border)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-3.5 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -675,6 +819,81 @@ export default function App() {
         </div>
       </header>
 
+      {/* Google Drive Connection Banner */}
+      {!driveConnected && (
+        <div className="bg-[var(--surface-subtle)] border-b border-[var(--border)]">
+          <div className="max-w-[1536px] mx-auto px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-[var(--fg-secondary)]">
+              <HardDrive className="w-4 h-4 text-[var(--primary)] shrink-0" />
+              <span>
+                Connect Google Drive to sync your <strong>ReadMe</strong> folder, upload new books,
+                and read Drive-stored chapters.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleConnectDrive}
+              className="gsi-material-button inline-flex items-center gap-2.5 rounded-md border border-[var(--input-border)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-3.5 py-1.5 text-xs font-medium text-[var(--fg)] transition cursor-pointer"
+            >
+              <svg
+                version="1.1"
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 48 48"
+                className="h-4 w-4 shrink-0"
+                aria-hidden="true"
+              >
+                <path
+                  fill="#EA4335"
+                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                />
+                <path
+                  fill="#4285F4"
+                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                />
+              </svg>
+              <span>Connect Google Drive</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Sync Status Banner */}
+      {syncBanner && (
+        <div
+          role={syncBanner.kind === 'error' ? 'alert' : 'status'}
+          className={`border-b ${
+            syncBanner.kind === 'error'
+              ? 'bg-rose-500/10 border-rose-500/25 text-rose-400'
+              : syncBanner.kind === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
+                : 'bg-[var(--surface-subtle)] border-[var(--border)] text-[var(--fg-secondary)]'
+          }`}
+        >
+          <div className="max-w-[1536px] mx-auto px-5 py-2 flex items-center justify-between gap-3 text-xs">
+            <span className="inline-flex items-center gap-2">
+              {syncBanner.kind === 'success' && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+              {syncBanner.text}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSyncBanner(null)}
+              className="p-1 opacity-75 hover:opacity-100 cursor-pointer"
+              aria-label="Dismiss"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className="flex-1">
         {view === 'book' && selectedBook ? (
@@ -690,7 +909,7 @@ export default function App() {
               setSelectedBookId(null);
             }}
             onOpenChapter={(ch) => openChapter(selectedBook, ch)}
-            onOpenAppend={() => setUploadModalMode('append')}
+            onOpenAppend={() => handleOpenUploadModal('append')}
             onUpdateBook={handleUpdateBook}
             onDeleteBookmark={handleDeleteBookmark}
             onDeletedBook={() => {
@@ -723,7 +942,7 @@ export default function App() {
               setView('book');
             }}
             onContinueReading={handleContinueReading}
-            onOpenUpload={() => setUploadModalMode('new')}
+            onOpenUpload={() => handleOpenUploadModal('new')}
             onViewAllBrowse={() => navigateBrowse('all')}
           />
         )}
@@ -759,7 +978,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setUploadModalMode('new')}
+              onClick={() => handleOpenUploadModal('new')}
               className="hover:text-[var(--fg)] transition cursor-pointer"
             >
               Upload book

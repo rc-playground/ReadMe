@@ -1,4 +1,4 @@
-export type ContentType = 'webnovel' | 'ebook' | 'manga';
+export type ContentType = 'webnovel' | 'ebook' | 'manga' | 'webtoon';
 
 export type ReadingStatus = 'reading' | 'plan_to_read' | 'completed' | 'on_hold' | 'dropped';
 
@@ -20,6 +20,11 @@ export interface Book {
   currentChapterNumber: number;
   currentChapterId: string;
   totalWords: number;
+  driveFolderId?: string;
+  driveCategory?: 'Novels' | 'Manga' | 'Webtoon' | '';
+  driveSearchIndexFileId?: string;
+  driveMetadataFileId?: string;
+  processedSourceIds?: string[];
   createdAt: string;
   updatedAt: string;
   lastReadAt: string;
@@ -32,8 +37,10 @@ export interface Chapter {
   chapterNumber: number;
   title: string;
   chapterType: 'text' | 'images';
+  driveFileId?: string;
   content: string;
   pages: string[];
+  pageCount?: number;
   wordCount: number;
   readTimeMinutes: number;
   contentHash: string;
@@ -94,6 +101,14 @@ export interface SearchMatch {
   snippet: string;
 }
 
+export interface DriveSyncResult {
+  importedBooks: number;
+  updatedBooks: number;
+  newChapters: number;
+  movedFiles: number;
+  duplicatesRemoved?: number;
+}
+
 export const DEFAULT_PREFERENCES: Omit<ReaderPreferences, 'ownerId' | 'updatedAt'> = {
   theme: 'fenrir',
   fontFamily: 'sans',
@@ -120,7 +135,14 @@ export const CONTENT_TYPE_LABELS: Record<ContentType, string> = {
   webnovel: 'Web Novel',
   ebook: 'Ebook',
   manga: 'Manga',
+  webtoon: 'Webtoon',
 };
+
+export function driveCategoryLabel(contentType: ContentType): 'Novels' | 'Manga' | 'Webtoon' {
+  if (contentType === 'manga') return 'Manga';
+  if (contentType === 'webtoon') return 'Webtoon';
+  return 'Novels';
+}
 
 export const READER_THEMES: Record<
   ReaderThemeId,

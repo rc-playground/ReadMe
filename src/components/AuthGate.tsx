@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, ExternalLink, LogOut, ShieldAlert } from 'lucide-react';
+import { ExternalLink, LogOut, ShieldAlert } from 'lucide-react';
 import { getStandaloneUrl, signInWithGoogle, signOutUser } from '../firebase';
 
 interface AuthGateProps {
@@ -24,13 +24,25 @@ export function AuthGate({ unauthorizedEmail }: AuthGateProps) {
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)] flex items-center justify-center p-6">
-      <div className="w-full max-w-sm rounded-xl bg-[var(--surface)] border border-[var(--border)] p-8">
-        <div className="flex flex-col items-center text-center">
-          <div className="w-12 h-12 rounded-lg bg-[var(--primary)]/12 border border-[var(--primary)]/25 flex items-center justify-center mb-5">
+      <div className="w-full max-w-sm rounded-xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
+        <div className="relative h-32 w-full bg-zinc-950">
+          <img
+            src="/art/library-banner.jpg"
+            alt=""
+            aria-hidden="true"
+            className="w-full h-full object-cover opacity-80"
+          />
+        </div>
+        <div className="px-8 pb-8 -mt-7 relative flex flex-col items-center text-center">
+          <div className="w-14 h-14 rounded-xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex items-center justify-center mb-4 shadow-md">
             {unauthorizedEmail ? (
               <ShieldAlert className="w-6 h-6 text-[var(--destructive)]" />
             ) : (
-              <BookOpen className="w-6 h-6 text-[var(--primary)]" />
+              <img
+                src="/art/emblem.jpg"
+                alt="ReadMe emblem"
+                className="w-full h-full object-cover"
+              />
             )}
           </div>
 

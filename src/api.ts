@@ -17,6 +17,18 @@ import type {
   UploadPreview,
 } from './types';
 
+export interface UploadProgressState {
+  phase: 'uploading' | 'updating';
+  percent: number;
+  loadedBytes: number;
+  totalBytes: number;
+}
+
+interface UploadOptions {
+  onProgress?: (progress: UploadProgressState) => void;
+  signal?: AbortSignal;
+}
+
 export class DriveAuthNeededError extends Error {
   constructor(message = 'Please connect Google Drive to continue.') {
     super(message);
@@ -131,17 +143,118 @@ export async function deleteBookmarkApi(bookmarkId: string): Promise<void> {
   await parseResponse(res, 'Failed to delete bookmark.');
 }
 
-export async function previewUpload(files: File[]): Promise<UploadPreview> {
+async function postFormWithProgress<T>(
+  url: string,
+  form: FormData,
+  totalBytesEstimate: number,
+  includeDrive: boolean,
+  fallbackError: string,
+  options?: UploadOptions
+): Promise<T> {
+  const headers = await authHeaders(includeDrive);
+
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+
+    const emit = (state: UploadProgressState) => {
+      options?.onProgress?.(state);
+    };
+
+    emit({
+      phase: 'uploading',
+      percent: 0,
+      loadedBytes: 0,
+      totalBytes: totalBytesEstimate,
+    });
+
+    xhr.upload.addEventListener('progress', (event) => {
+      const total = event.lengthComputable && event.total > 0 ? event.total : totalBytesEstimate;
+      const loaded = event.loaded;
+      const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+      emit({
+        phase: pct >= 100 ? 'updating' : 'uploading',
+        percent: pct,
+        loadedBytes: loaded,
+        totalBytes: total,
+      });
+    });
+
+    xhr.upload.addEventListener('load', () => {
+      emit({
+        phase: 'updating',
+        percent: 100,
+        loadedBytes: totalBytesEstimate,
+        totalBytes: totalBytesEstimate,
+      });
+    });
+
+    xhr.addEventListener('load', () => {
+      let data: Record<string, unknown> = {};
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+      } catch {
+        data = {};
+      }
+      if (xhr.status === 401 && data?.code === 'DRIVE_AUTH_REQUIRED') {
+        clearAccessToken();
+        reject(
+          new DriveAuthNeededError(
+            typeof data.error === 'string' && data.error
+              ? data.error
+              : 'Google Drive session expired. Please reconnect.'
+          )
+        );
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data as T);
+      } else {
+        const msg =
+          typeof data.error === 'string' && data.error ? data.error : fallbackError;
+        reject(new Error(msg));
+      }
+    });
+
+    xhr.addEventListener('error', () => {
+      reject(new Error('Network error while uploading.'));
+    });
+
+    xhr.addEventListener('abort', () => {
+      reject(new DOMException('Upload canceled.', 'AbortError'));
+    });
+
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        xhr.abort();
+        return;
+      }
+      options.signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    }
+
+    xhr.send(form);
+  });
+}
+
+function sumFileBytes(files: File[]): number {
+  return files.reduce((acc, f) => acc + (f.size || 0), 0);
+}
+
+export async function previewUpload(
+  files: File[],
+  options?: UploadOptions
+): Promise<UploadPreview> {
   const form = new FormData();
   files.forEach((f) => form.append('files', f));
-
-  const res = await fetch('/api/books/preview', {
-    method: 'POST',
-    headers: await authHeaders(false),
-    body: form,
-  });
-
-  return parseResponse<UploadPreview>(res, 'Failed to parse files.');
+  return postFormWithProgress<UploadPreview>(
+    '/api/books/preview',
+    form,
+    sumFileBytes(files),
+    false,
+    'Failed to parse files.',
+    options
+  );
 }
 
 export async function importBook(
@@ -154,7 +267,8 @@ export async function importBook(
     status: ReadingStatus;
     tags: string[];
     coverDataUrl?: string;
-  }
+  },
+  options?: UploadOptions
 ): Promise<Book> {
   const form = new FormData();
   files.forEach((f) => form.append('files', f));
@@ -168,29 +282,32 @@ export async function importBook(
     form.append('coverDataUrl', meta.coverDataUrl);
   }
 
-  const res = await fetch('/api/books/import', {
-    method: 'POST',
-    headers: await authHeaders(true),
-    body: form,
-  });
-
-  return parseResponse<Book>(res, 'Failed to import book.');
+  return postFormWithProgress<Book>(
+    '/api/books/import',
+    form,
+    sumFileBytes(files),
+    true,
+    'Failed to import book.',
+    options
+  );
 }
 
 export async function appendChapters(
   bookId: string,
-  files: File[]
+  files: File[],
+  options?: UploadOptions
 ): Promise<{ addedCount: number; skippedCount: number; totalChapters: number }> {
   const form = new FormData();
   files.forEach((f) => form.append('files', f));
 
-  const res = await fetch(`/api/books/${encodeURIComponent(bookId)}/append`, {
-    method: 'POST',
-    headers: await authHeaders(true),
-    body: form,
-  });
-
-  return parseResponse(res, 'Failed to append chapters.');
+  return postFormWithProgress<{ addedCount: number; skippedCount: number; totalChapters: number }>(
+    `/api/books/${encodeURIComponent(bookId)}/append`,
+    form,
+    sumFileBytes(files),
+    true,
+    'Failed to append chapters.',
+    options
+  );
 }
 
 // Client-side chapter content cache for instant prev/next navigation

@@ -9,26 +9,18 @@ interface BookCoverProps {
   className?: string;
 }
 
-const SURFACE_TONES = [
-  'bg-zinc-900',
-  'bg-stone-900',
-  'bg-neutral-900',
-  'bg-slate-900',
-];
-
-function hashTitle(str: string): number {
-  let h = 0;
-  for (let i = 0; i < str.length; i++) {
-    h = (h * 31 + str.charCodeAt(i)) | 0;
-  }
-  return Math.abs(h);
-}
+const FALLBACK_ART: Record<ContentType, string> = {
+  webnovel: '/art/cover-novel.jpg',
+  ebook: '/art/cover-ebook.jpg',
+  manga: '/art/cover-manga.jpg',
+  webtoon: '/art/cover-manga.jpg',
+};
 
 export function BookCover({
   title,
   author,
   coverDataUrl,
-  contentType,
+  contentType = 'webnovel',
   className = '',
 }: BookCoverProps) {
   if (coverDataUrl) {
@@ -42,18 +34,25 @@ export function BookCover({
     );
   }
 
-  const tone = SURFACE_TONES[hashTitle(title || 'Book') % SURFACE_TONES.length];
+  const artSrc = FALLBACK_ART[contentType] || FALLBACK_ART.webnovel;
 
   return (
-    <div
-      className={`w-full h-full ${tone} p-3.5 flex flex-col justify-between select-none text-zinc-100 ${className}`}
-    >
-      <span className="text-[11px] font-medium text-zinc-400">
-        {contentType ? CONTENT_TYPE_LABELS[contentType] : 'Book'}
-      </span>
-      <div>
-        <p className="text-sm font-semibold text-zinc-50 leading-snug line-clamp-4">{title}</p>
-        {author && <p className="mt-1.5 text-xs text-zinc-400 truncate">{author}</p>}
+    <div className={`relative w-full h-full bg-zinc-900 select-none overflow-hidden ${className}`}>
+      <img
+        src={artSrc}
+        alt=""
+        aria-hidden="true"
+        className="w-full h-full object-cover opacity-85"
+        loading="lazy"
+      />
+      <div className="absolute inset-0 flex flex-col justify-between p-3 text-zinc-100">
+        <span className="self-start rounded bg-zinc-950/75 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200">
+          {CONTENT_TYPE_LABELS[contentType]}
+        </span>
+        <div className="rounded-md bg-zinc-950/85 px-2.5 py-2">
+          <p className="text-xs font-semibold text-zinc-50 leading-snug line-clamp-3">{title}</p>
+          {author && <p className="mt-0.5 text-[11px] text-zinc-400 truncate">{author}</p>}
+        </div>
       </div>
     </div>
   );

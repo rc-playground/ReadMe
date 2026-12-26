@@ -327,6 +327,16 @@ export function ChapterReader({
             </div>
           </div>
 
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="hidden sm:inline-flex items-center justify-center rounded-md overflow-hidden border border-white/10 shrink-0 cursor-pointer hover:scale-105 transition-transform"
+            title="ReadMe"
+            aria-label="Go to library"
+          >
+            <img src="/art/emblem.jpg" alt="" aria-hidden="true" className="w-7 h-7 object-cover" />
+          </button>
+
           <div className="flex items-center gap-1">
             <button
               type="button"

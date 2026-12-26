@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
-  BookOpen,
   ChevronRight,
   Clock,
   LayoutGrid,
@@ -184,24 +183,31 @@ export function LibraryView({
   // Empty library state
   if (books.length === 0) {
     return (
-      <div className="max-w-xl mx-auto px-5 py-20 text-center">
-        <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-10">
-          <div className="w-12 h-12 rounded-lg bg-[var(--primary)]/12 border border-[var(--primary)]/25 flex items-center justify-center mx-auto mb-5">
-            <BookOpen className="w-6 h-6 text-[var(--primary)]" />
+      <div className="max-w-xl mx-auto px-5 py-16 text-center">
+        <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
+          <div className="h-44 w-full bg-zinc-950 overflow-hidden">
+            <img
+              src="/art/library-banner.jpg"
+              alt=""
+              aria-hidden="true"
+              className="w-full h-full object-cover opacity-85"
+            />
           </div>
-          <h1 className="text-xl font-semibold text-[var(--fg)]">Your library is empty</h1>
-          <p className="mt-2.5 text-sm text-[var(--fg-muted)] leading-relaxed">
-            Upload an EPUB, TXT, Markdown, ZIP, or CBZ file to parse chapters automatically, track
-            your reading progress, and save bookmarks.
-          </p>
-          <button
-            type="button"
-            onClick={onOpenUpload}
-            className="mt-6 inline-flex items-center gap-2 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] px-5 py-2.5 text-sm font-semibold text-[var(--primary-fg)] transition cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Upload book
-          </button>
+          <div className="p-8">
+            <h1 className="text-xl font-semibold text-[var(--fg)]">Your library is empty</h1>
+            <p className="mt-2.5 text-sm text-[var(--fg-muted)] leading-relaxed">
+              Upload an EPUB, TXT, Markdown, ZIP, or CBZ file to parse chapters automatically, track
+              your reading progress, and save bookmarks.
+            </p>
+            <button
+              type="button"
+              onClick={onOpenUpload}
+              className="mt-6 inline-flex items-center gap-2 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] px-5 py-2.5 text-sm font-semibold text-[var(--primary-fg)] transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Upload book
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -218,12 +224,12 @@ export function LibraryView({
       {mode === 'home' && heroBook && !hasActiveFilters && (
         <section className="space-y-4">
           <div className="relative rounded-xl overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
-            {heroBook.coverDataUrl && (
-              <div
-                className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-15 blur-2xl scale-110"
-                style={{ backgroundImage: `url(${heroBook.coverDataUrl})` }}
-              />
-            )}
+            <div
+              className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-20 blur-2xl scale-110"
+              style={{
+                backgroundImage: `url(${heroBook.coverDataUrl || '/art/library-banner.jpg'})`,
+              }}
+            />
             <div className="pointer-events-none absolute inset-0 bg-[var(--surface)]/80" />
 
             <div className="relative p-6 sm:p-8 flex flex-col sm:flex-row gap-6 sm:gap-8 items-start sm:items-center">

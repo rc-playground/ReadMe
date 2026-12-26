@@ -124,7 +124,7 @@ export function ChapterReader({
     }
 
     setContentLoading(true);
-    fetchChapterContent(chapter.id, true)
+    fetchChapterContent(chapter)
       .then((data) => {
         if (cancelled) return;
         setLoadedContent(data.content || '');
@@ -132,7 +132,7 @@ export function ChapterReader({
         setContentLoading(false);
 
         if (nextChapter?.driveFileId) {
-          fetchChapterContent(nextChapter.id, true).catch(() => {});
+          fetchChapterContent(nextChapter).catch(() => {});
         }
       })
       .catch((err) => {

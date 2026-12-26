@@ -30,6 +30,7 @@ import {
   hasValidAccessToken,
   initGoogleAuth,
 } from './services/googleAuth';
+import { registerExtensionBridge } from './services/extensionBridge';
 import type { Book, Bookmark, Chapter, ContentType, ReaderPreferences, ReadingStatus } from './types';
 import { DEFAULT_PREFERENCES } from './types';
 import { AuthGate } from './components/AuthGate';
@@ -399,6 +400,23 @@ export default function App() {
     });
 
     return () => unsubAuth();
+  }, [loadLibrary]);
+
+  const booksRef = useRef<Book[]>(books);
+  booksRef.current = books;
+
+  useEffect(() => {
+    return registerExtensionBridge({
+      getBooks: () => booksRef.current,
+      onLibraryChanged: async () => {
+        const currentUser = auth.currentUser;
+        if (!currentUser) return;
+        const ownerFlag = isAuthorizedEmail(currentUser.email, currentUser.emailVerified);
+        setDriveConnected(ownerFlag && hasValidAccessToken());
+        chaptersCacheRef.current.clear();
+        await loadLibrary(currentUser.uid, ownerFlag);
+      },
+    });
   }, [loadLibrary]);
 
   // Load TOC for the currently selected book (no Drive OAuth needed!)

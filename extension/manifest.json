@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "ReadMe Manga Scraper",
+  "version": "1.0.0",
+  "description": "Scrape manga and manhwa chapters from WeebCentral and other sites, pack them into chapter-sorted archives or PNG folders, and upload directly to ReadMe.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Open ReadMe Manga Scraper",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "side_panel/panel.html"
+  },
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "scripting",
+    "downloads",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://weebcentral.com/*",
+    "https://*.weebcentral.com/*",
+    "https://readme-hub-681349806412.us-east1.run.app/*",
+    "http://localhost:*/*",
+    "https://*/*",
+    "http://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://readme-hub-681349806412.us-east1.run.app/*",
+        "http://localhost:*/*"
+      ],
+      "js": [
+        "content/readme-bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

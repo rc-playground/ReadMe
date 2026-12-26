@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ReadMe Manga Scraper</title>
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header + ReadMe Connection Status -->
+    <header class="app-header">
+      <div class="header-title-row">
+        <div class="brand">
+          <img src="../icons/icon-48.png" alt="ReadMe Scraper" class="brand-icon" />
+          <div>
+            <h1>ReadMe Manga Scraper</h1>
+            <span class="version-tag">v1.0.0</span>
+          </div>
+        </div>
+        <button id="btnScanTab" type="button" class="btn btn-secondary btn-sm" title="Scan the currently active browser tab">
+          Scan Current Tab
+        </button>
+      </div>
+
+      <div id="readmeStatusBar" class="status-bar status-unknown">
+        <div class="status-left">
+          <span id="statusDot" class="status-dot"></span>
+          <span id="statusText">Checking ReadMe tab...</span>
+        </div>
+        <div class="status-actions">
+          <button id="btnRefreshReadMe" type="button" class="btn btn-ghost btn-xs">Refresh</button>
+          <button id="btnOpenReadMe" type="button" class="btn btn-ghost btn-xs">Open ReadMe</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Metadata Form + Cover Thumbnail (WebToEpub-inspired) -->
+    <section class="panel-card metadata-card">
+      <div class="metadata-grid">
+        <div class="meta-fields">
+          <div class="field-row">
+            <label for="inputUrl">Starting URL</label>
+            <div class="input-with-btn">
+              <input id="inputUrl" type="url" placeholder="https://weebcentral.com/series/..." />
+              <button id="btnLoadUrl" type="button" class="btn btn-secondary btn-xs">Load</button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <label for="inputTitle">Title</label>
+            <input id="inputTitle" type="text" placeholder="Series title" />
+          </div>
+
+          <div class="field-row">
+            <label for="inputAuthor">Author</label>
+            <input id="inputAuthor" type="text" placeholder="Unknown Author" />
+          </div>
+
+          <div class="field-row two-col">
+            <div class="sub-field">
+              <label for="selectType">Format</label>
+              <select id="selectType">
+                <option value="auto">Auto-detect</option>
+                <option value="manga">Manga</option>
+                <option value="webtoon">Webtoon / Manhwa</option>
+              </select>
+            </div>
+            <div class="sub-field">
+              <label for="inputFilename">Filename</label>
+              <input id="inputFilename" type="text" placeholder="series_name" />
+            </div>
+          </div>
+
+          <div class="field-row">
+            <label for="inputCoverUrl">Cover URL</label>
+            <div class="input-with-btn">
+              <input id="inputCoverUrl" type="url" placeholder="https://..." />
+              <button id="btnClearCover" type="button" class="btn btn-secondary btn-xs">Clear</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="cover-preview-wrap" title="Cover Image Preview">
+          <img id="coverPreview" alt="Cover preview" class="cover-preview hidden" />
+          <div id="coverPlaceholder" class="cover-placeholder">No Cover</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Action & Progress Box -->
+    <section class="panel-card action-card">
+      <div class="action-buttons">
+        <button id="btnUploadReadMe" type="button" class="btn btn-primary" disabled>
+          Upload to ReadMe
+        </button>
+        <button id="btnDownloadCbz" type="button" class="btn btn-secondary" disabled>
+          Download CBZ
+        </button>
+        <button id="btnDownloadPngs" type="button" class="btn btn-secondary" disabled>
+          Download PNGs
+        </button>
+        <button id="btnStop" type="button" class="btn btn-danger hidden">
+          Stop
+        </button>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div id="progressLabel" class="progress-label">Ready — navigate to a manga/manhwa page and click Scan Current Tab.</div>
+      </div>
+
+      <div class="toggle-row">
+        <button id="btnToggleAdvanced" type="button" class="btn btn-ghost btn-xs">
+          Advanced Options ▾
+        </button>
+        <label class="inline-check">
+          <input id="chkConvertPng" type="checkbox" />
+          <span>Convert pages to PNG</span>
+        </label>
+      </div>
+
+      <!-- Collapsible Advanced Options -->
+      <div id="advancedPanel" class="advanced-panel hidden">
+        <div class="adv-grid">
+          <div class="adv-field">
+            <label for="inputDelayMs">Delay between chapters (ms)</label>
+            <input id="inputDelayMs" type="number" min="0" max="15000" step="100" value="400" />
+          </div>
+          <div class="adv-field">
+            <label for="inputBatchMb">Max upload batch (MB)</label>
+            <input id="inputBatchMb" type="number" min="4" max="24" step="1" value="14" />
+          </div>
+          <div class="adv-field full-span">
+            <label for="selectTargetBook">Target ReadMe Book</label>
+            <select id="selectTargetBook">
+              <option value="">Auto-match by Title (or Create New)</option>
+            </select>
+          </div>
+          <div class="adv-field full-span">
+            <label for="inputReadMeUrl">ReadMe App URL</label>
+            <input id="inputReadMeUrl" type="url" value="https://readme-hub-681349806412.us-east1.run.app/" />
+          </div>
+          <div class="adv-field full-span">
+            <label for="inputTags">Tags (comma-separated)</label>
+            <input id="inputTags" type="text" placeholder="Action, Fantasy, Manhwa" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter Range & Selection (WebToEpub-style) -->
+    <section class="panel-card chapters-card">
+      <div class="range-controls">
+        <div class="range-row">
+          <label for="selectFirstChapter">First Chapter</label>
+          <select id="selectFirstChapter" disabled></select>
+          <label class="inline-check compact">
+            <input id="chkShowUrls" type="checkbox" />
+            <span>Show URLs</span>
+          </label>
+        </div>
+        <div class="range-row">
+          <label for="selectLastChapter">Last Chapter</label>
+          <select id="selectLastChapter" disabled></select>
+          <input id="inputFilter" type="search" class="filter-input" placeholder="Filter chapters..." />
+        </div>
+      </div>
+
+      <div class="chapter-meta-bar">
+        <span>Chapters: <strong id="chapterCount">0</strong> (<strong id="selectedCount">0</strong> selected)</span>
+        <span id="parserName" class="parser-badge">No Parser</span>
+        <span id="delayBadge" class="delay-badge">400 ms</span>
+      </div>
+
+      <div class="bulk-buttons">
+        <button id="btnSelectAll" type="button" class="btn btn-secondary btn-xs" disabled>Select All</button>
+        <button id="btnUnselectAll" type="button" class="btn btn-secondary btn-xs" disabled>Unselect All</button>
+        <button id="btnReverseOrder" type="button" class="btn btn-secondary btn-xs" disabled>Reverse Order</button>
+        <button id="btnCopyUrls" type="button" class="btn btn-secondary btn-xs" disabled>Copy URLs</button>
+      </div>
+
+      <div class="chapter-list-header">
+        <span class="col-inc">Inc?</span>
+        <span class="col-title">Chapter Title</span>
+        <span class="col-state">Status</span>
+      </div>
+
+      <div id="chapterList" class="chapter-list">
+        <div class="empty-state">
+          Open a series page on <strong>weebcentral.com</strong> (or another manga/manhwa site) and click <strong>Scan Current Tab</strong>.
+        </div>
+      </div>
+    </section>
+
+    <!-- Compact Log Drawer -->
+    <details id="logDetails" class="log-details">
+      <summary>Activity Log</summary>
+      <div id="logOutput" class="log-output"></div>
+    </details>
+  </div>
+
+  <script src="../vendor/jszip.min.js"></script>
+  <script src="parsers.js"></script>
+  <script src="scraper.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

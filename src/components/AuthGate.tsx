@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, ExternalLink, Lock, LogOut, ShieldAlert } from 'lucide-react';
+import { BookOpen, ExternalLink, LogOut, ShieldAlert } from 'lucide-react';
 import { getStandaloneUrl, signInWithGoogle, signOutUser } from '../firebase';
 
 interface AuthGateProps {
@@ -23,58 +23,51 @@ export function AuthGate({ unauthorizedEmail }: AuthGateProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[#0e0e11] text-[#ececf1] flex items-center justify-center p-6 relative overflow-hidden">
-      {/* Subtle atmospheric glow */}
-      <div
-        className="pointer-events-none absolute top-[-180px] left-1/2 -translate-x-1/2 w-[620px] h-[360px] rounded-full opacity-20 blur-[120px]"
-        style={{ background: 'radial-gradient(circle, #7c5cff 0%, transparent 70%)' }}
-      />
-
-      <div className="relative w-full max-w-md rounded-2xl bg-[#15151b] border border-[#262633] p-8 shadow-2xl">
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)] flex items-center justify-center p-6">
+      <div className="w-full max-w-sm rounded-xl bg-[var(--surface)] border border-[var(--border)] p-8">
         <div className="flex flex-col items-center text-center">
-          <div className="w-14 h-14 rounded-2xl bg-[#7c5cff]/15 border border-[#7c5cff]/30 flex items-center justify-center mb-5">
+          <div className="w-12 h-12 rounded-lg bg-[var(--primary)]/12 border border-[var(--primary)]/25 flex items-center justify-center mb-5">
             {unauthorizedEmail ? (
-              <ShieldAlert className="w-7 h-7 text-rose-400" />
+              <ShieldAlert className="w-6 h-6 text-[var(--destructive)]" />
             ) : (
-              <BookOpen className="w-7 h-7 text-[#a78bfa]" />
+              <BookOpen className="w-6 h-6 text-[var(--primary)]" />
             )}
           </div>
 
-          <h1 className="text-2xl font-bold tracking-tight text-white">ReadMe</h1>
-          <p className="mt-1.5 text-sm text-[#9ca3af]">
-            Private Personal Reading Sanctuary
-          </p>
+          <h1 className="font-brand text-2xl font-bold tracking-tight text-[var(--fg)]">
+            ReadMe
+          </h1>
 
           {unauthorizedEmail ? (
-            <div className="mt-6 w-full rounded-xl bg-rose-500/10 border border-rose-500/25 p-4 text-left">
-              <p className="text-sm font-medium text-rose-300">Access Restricted</p>
-              <p className="mt-1 text-xs text-rose-200/80 leading-relaxed">
-                Signed in as <span className="font-semibold text-white">{unauthorizedEmail}</span>.
-                This private library is locked to the owner&apos;s account only.
-              </p>
+            <div className="mt-6 w-full space-y-4 text-left">
+              <div className="rounded-lg bg-[var(--destructive)]/10 border border-[var(--destructive)]/25 p-4">
+                <p className="text-sm font-semibold text-[var(--destructive)]">
+                  Account not authorized
+                </p>
+                <p className="mt-1 text-xs text-[var(--fg-secondary)] leading-relaxed">
+                  Signed in as <span className="font-medium text-[var(--fg)]">{unauthorizedEmail}</span>.
+                  Switch to the owner account to open this library.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => signOutUser()}
-                className="mt-4 w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#23232e] hover:bg-[#2d2d3b] border border-[#343445] px-4 py-2.5 text-sm font-medium text-white transition cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border)] px-4 py-2.5 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
-                Sign Out &amp; Switch Account
+                Sign out
               </button>
             </div>
           ) : (
             <>
-              <div className="mt-6 w-full rounded-xl bg-[#1b1b24] border border-[#282836] p-4 flex items-start gap-3 text-left">
-                <Lock className="w-4 h-4 text-[#a78bfa] shrink-0 mt-0.5" />
-                <p className="text-xs text-[#a1a1b5] leading-relaxed">
-                  Sign in with your authorized Google account to access your books, chapters,
-                  bookmarks, and reading progress.
-                </p>
-              </div>
+              <p className="mt-2 text-sm text-[var(--fg-muted)] leading-relaxed">
+                Sign in with your Google account to access your library and reading progress.
+              </p>
 
               {error && (
                 <div
                   role="alert"
-                  className="mt-4 w-full rounded-lg bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-300 text-left"
+                  className="mt-4 w-full rounded-md bg-[var(--destructive)]/10 border border-[var(--destructive)]/25 px-3.5 py-2.5 text-xs text-[var(--destructive)] text-left"
                 >
                   {error}
                 </div>
@@ -84,9 +77,9 @@ export function AuthGate({ unauthorizedEmail }: AuthGateProps) {
                 type="button"
                 onClick={handleSignIn}
                 disabled={loading}
-                className="mt-6 w-full inline-flex items-center justify-center gap-2.5 rounded-xl bg-[#7c5cff] hover:bg-[#6b48ff] disabled:opacity-60 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-[#7c5cff]/20 transition cursor-pointer"
+                className="mt-6 w-full inline-flex items-center justify-center gap-2.5 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:opacity-60 px-4 py-2.5 text-sm font-semibold text-[var(--primary-fg)] transition cursor-pointer"
               >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                   <path
                     fill="currentColor"
                     d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.24-.92 2.29-1.97 3v2.49h3.18c1.86-1.71 2.93-4.23 2.93-7.22 0-.43-.04-.85-.11-1.25z"
@@ -112,10 +105,10 @@ export function AuthGate({ unauthorizedEmail }: AuthGateProps) {
                   href={getStandaloneUrl()}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#1e1e28] hover:bg-[#272736] border border-[#2f2f40] px-4 py-2.5 text-xs font-medium text-[#d4d4e0] transition"
+                  className="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border)] px-4 py-2 text-xs font-medium text-[var(--fg-secondary)] transition"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  Open in Browser to Sign In
+                  Open in new tab to sign in
                 </a>
               )}
             </>

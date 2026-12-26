@@ -39,6 +39,7 @@ interface BookDetailViewProps {
   ) => Promise<void>;
   onDeleteBookmark: (bookmarkId: string) => Promise<void>;
   onDeletedBook: () => void;
+  canManage?: boolean;
 }
 
 const CHAPTERS_PAGE_SIZE = 60;
@@ -56,6 +57,7 @@ export function BookDetailView({
   onUpdateBook,
   onDeleteBookmark,
   onDeletedBook,
+  canManage = false,
 }: BookDetailViewProps) {
   const [chapterOrder, setChapterOrder] = useState<'asc' | 'desc'>('asc');
   const [chapterFilter, setChapterFilter] = useState('');
@@ -295,42 +297,46 @@ export function BookDetailView({
                 ))}
               </select>
 
-              <button
-                type="button"
-                onClick={onOpenAppend}
-                className="inline-flex items-center gap-2 h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] px-3.5 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
-              >
-                <RefreshCw className="w-4 h-4" />
-                Add chapters
-              </button>
+              {canManage && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onOpenAppend}
+                    className="inline-flex items-center gap-2 h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] px-3.5 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    Add chapters
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setEditTitle(book.title);
-                  setEditAuthor(book.author);
-                  setEditSynopsis(book.synopsis);
-                  setEditType(book.contentType);
-                  setEditTags((book.tags || []).join(', '));
-                  setEditCover(book.coverDataUrl);
-                  setCoverError(null);
-                  setEditing(true);
-                }}
-                className="inline-flex items-center gap-1.5 h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] px-3.5 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
-              >
-                <Edit3 className="w-4 h-4" />
-                Edit
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditTitle(book.title);
+                      setEditAuthor(book.author);
+                      setEditSynopsis(book.synopsis);
+                      setEditType(book.contentType);
+                      setEditTags((book.tags || []).join(', '));
+                      setEditCover(book.coverDataUrl);
+                      setCoverError(null);
+                      setEditing(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] px-3.5 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                    Edit
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                className="inline-flex items-center justify-center w-10 h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--destructive)]/15 border border-[var(--input-border)] hover:border-[var(--destructive)]/40 text-[var(--fg-muted)] hover:text-[var(--destructive)] transition cursor-pointer"
-                title="Delete book"
-                aria-label="Delete book"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center justify-center w-10 h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--destructive)]/15 border border-[var(--input-border)] hover:border-[var(--destructive)]/40 text-[var(--fg-muted)] hover:text-[var(--destructive)] transition cursor-pointer"
+                    title="Delete book"
+                    aria-label="Delete book"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

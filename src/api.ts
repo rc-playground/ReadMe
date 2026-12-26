@@ -41,13 +41,13 @@ export async function connectGoogleDriveInteractive(): Promise<boolean> {
     await getAccessToken({ interactive: true });
     return true;
   }
-  const res = await signInWithGoogle();
+  const res = await signInWithGoogle(true);
   if (res.error) throw new Error(res.error);
   return Boolean(res.driveConnected);
 }
 
 async function authHeaders(
-  includeDrive = true,
+  includeDrive = false,
   json = false
 ): Promise<Record<string, string>> {
   const user = auth.currentUser;
@@ -58,11 +58,13 @@ async function authHeaders(
   };
   if (json) headers['Content-Type'] = 'application/json';
 
+  const driveToken = getCachedAccessToken();
   if (includeDrive) {
-    const driveToken = getCachedAccessToken();
     if (!driveToken) {
       throw new DriveAuthNeededError();
     }
+    headers['X-Drive-Token'] = driveToken;
+  } else if (driveToken) {
     headers['X-Drive-Token'] = driveToken;
   }
 
@@ -85,16 +87,17 @@ export async function fetchLibrary(): Promise<{
   books: Book[];
   bookmarks: Bookmark[];
   preferences: ReaderPreferences;
+  isOwner: boolean;
 }> {
   const res = await fetch('/api/library', {
-    headers: await authHeaders(true),
+    headers: await authHeaders(false),
   });
-  return parseResponse(res, 'Failed to load library from Google Drive.');
+  return parseResponse(res, 'Failed to load library.');
 }
 
 export async function fetchBookChapters(bookId: string): Promise<Chapter[]> {
   const res = await fetch(`/api/books/${encodeURIComponent(bookId)}/chapters`, {
-    headers: await authHeaders(true),
+    headers: await authHeaders(false),
   });
   const data = await parseResponse<{ chapters: Chapter[] }>(res, 'Failed to load chapters.');
   return data.chapters || [];
@@ -326,7 +329,7 @@ export async function fetchChapterContent(
   const res = await fetch(
     `/api/chapters/${encodeURIComponent(chapter.id)}/content?${params.toString()}`,
     {
-      headers: await authHeaders(true),
+      headers: await authHeaders(false),
     }
   );
 
@@ -346,7 +349,7 @@ export async function searchBookChapters(
   const res = await fetch(
     `/api/books/${encodeURIComponent(bookId)}/search?q=${encodeURIComponent(q)}`,
     {
-      headers: await authHeaders(true),
+      headers: await authHeaders(false),
     }
   );
   const data = await parseResponse<{ matches: SearchMatch[] }>(res, 'Search failed.');

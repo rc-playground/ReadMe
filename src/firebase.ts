@@ -68,7 +68,9 @@ export function getStandaloneUrl(): string {
   return url.toString();
 }
 
-export async function signInWithGoogle(): Promise<{
+export async function signInWithGoogle(
+  includeDriveScope = false
+): Promise<{
   needsExternalBrowser?: boolean;
   error?: string;
   driveConnected?: boolean;
@@ -82,11 +84,13 @@ export async function signInWithGoogle(): Promise<{
 
   try {
     const provider = new GoogleAuthProvider();
-    provider.addScope('https://www.googleapis.com/auth/drive');
+    if (includeDriveScope) {
+      provider.addScope('https://www.googleapis.com/auth/drive');
+    }
     provider.setCustomParameters({ prompt: 'select_account' });
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (credential?.accessToken) {
+    if (includeDriveScope && credential?.accessToken) {
       setAccessToken(credential.accessToken);
       return { driveConnected: true };
     }

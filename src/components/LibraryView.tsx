@@ -40,6 +40,7 @@ interface LibraryViewProps {
   onContinueReading: (book: Book) => void;
   onOpenUpload: () => void;
   onViewAllBrowse: () => void;
+  canManage?: boolean;
 }
 
 const PAGE_SIZE = 18;
@@ -66,6 +67,7 @@ export function LibraryView({
   onContinueReading,
   onOpenUpload,
   onViewAllBrowse,
+  canManage = false,
 }: LibraryViewProps) {
   const [spotlightIndex, setSpotlightIndex] = useState(0);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -194,19 +196,22 @@ export function LibraryView({
             />
           </div>
           <div className="p-8">
-            <h1 className="text-xl font-semibold text-[var(--fg)]">Your library is empty</h1>
+            <h1 className="text-xl font-semibold text-[var(--fg)]">The library is empty</h1>
             <p className="mt-2.5 text-sm text-[var(--fg-muted)] leading-relaxed">
-              Upload an EPUB, TXT, Markdown, ZIP, or CBZ file to parse chapters automatically, track
-              your reading progress, and save bookmarks.
+              {canManage
+                ? 'Upload an EPUB, TXT, Markdown, ZIP, or CBZ file to parse chapters automatically, track your reading progress, and save bookmarks.'
+                : 'No books have been added to this library yet. Check back soon!'}
             </p>
-            <button
-              type="button"
-              onClick={onOpenUpload}
-              className="mt-6 inline-flex items-center gap-2 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] px-5 py-2.5 text-sm font-semibold text-[var(--primary-fg)] transition cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              Upload book
-            </button>
+            {canManage && (
+              <button
+                type="button"
+                onClick={onOpenUpload}
+                className="mt-6 inline-flex items-center gap-2 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] px-5 py-2.5 text-sm font-semibold text-[var(--primary-fg)] transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Upload book
+              </button>
+            )}
           </div>
         </div>
       </div>

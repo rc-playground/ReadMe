@@ -13,6 +13,7 @@ import {
 } from './server/parsers.js';
 import {
   DRIVE_ROOT_FOLDER_ID,
+  DRIVE_LIBRARY_FILE_ID,
   DRIVE_CATEGORY_FOLDERS,
   FOLDER_MIME,
   DriveAuthError,
@@ -87,8 +88,8 @@ function invalidateCache(key) {
   if (key) driveJsonCache.delete(key);
 }
 
-// Track library.json file ID in memory to avoid redundant Drive lookup calls
-let cachedLibraryFileId = null;
+// Track library.json file ID in memory (seeded with existing shared Drive library.json)
+let cachedLibraryFileId = DRIVE_LIBRARY_FILE_ID;
 
 function defaultPreferences(ownerId) {
   return {
@@ -115,7 +116,7 @@ async function loadLibraryState(driveToken, ownerId, { bypassCache = false } = {
   }
 
   let fileId = cachedLibraryFileId;
-  if (!fileId) {
+  if (!fileId && driveToken) {
     const matches = await findChildrenByName(driveToken, DRIVE_ROOT_FOLDER_ID, LIBRARY_INDEX_FILENAME);
     if (matches.length > 0) {
       fileId = matches[0].id;
@@ -141,7 +142,7 @@ async function loadLibraryState(driveToken, ownerId, { bypassCache = false } = {
       return state;
     } catch (err) {
       if (err instanceof DriveAuthError || err?.status === 401) throw err;
-      cachedLibraryFileId = null;
+      console.warn('Could not load library.json from Drive:', err.message);
     }
   }
 
@@ -191,7 +192,8 @@ function makeId(prefix) {
   return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
 }
 
-async function requireOwner(req, res, next) {
+// Allows ANY signed-in Firebase user to read library & chapters
+async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization || '';
     if (!authHeader.startsWith('Bearer ')) {
@@ -199,26 +201,35 @@ async function requireOwner(req, res, next) {
     }
     const idToken = authHeader.slice(7).trim();
     const decoded = await adminAuth.verifyIdToken(idToken);
-
-    if (
-      !decoded.email ||
-      decoded.email.toLowerCase() !== ALLOWED_EMAIL ||
-      decoded.email_verified !== true
-    ) {
-      return res.status(403).json({
-        error: 'Access denied. This personal reading realm is restricted to its owner.',
-      });
-    }
+    const email = (decoded.email || '').toLowerCase();
+    const isOwner = email === ALLOWED_EMAIL && decoded.email_verified === true;
 
     req.user = {
       uid: decoded.uid,
-      email: decoded.email,
+      email: decoded.email || '',
+      isOwner,
     };
     return next();
   } catch (err) {
     console.error('Auth verification error:', err);
     return res.status(401).json({ error: 'Invalid or expired authentication token.' });
   }
+}
+
+// Restricts uploads, sync, metadata edits, and deletes strictly to the owner
+function requireOwner(req, res, next) {
+  return requireAuth(req, res, () => {
+    if (!req.user?.isOwner) {
+      return res.status(403).json({
+        error: 'Only the library owner can upload, edit, or manage books.',
+      });
+    }
+    return next();
+  });
+}
+
+function getOptionalDriveToken(req) {
+  return String(req.headers['x-drive-token'] || '').trim() || null;
 }
 
 function getDriveToken(req) {
@@ -670,22 +681,23 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
-// Load entire library index (books, bookmarks, preferences) from Google Drive in 1 call
-app.get('/api/library', requireOwner, async (req, res) => {
+// Load library catalog (any signed-in user can read without Drive OAuth!)
+app.get('/api/library', requireAuth, async (req, res) => {
   try {
-    const driveToken = getDriveToken(req);
+    const driveToken = getOptionalDriveToken(req);
     const state = await loadLibraryState(driveToken, req.user.uid);
     res.json({
       books: state.books,
-      bookmarks: state.bookmarks,
-      preferences: state.preferences,
+      bookmarks: req.user.isOwner ? state.bookmarks : [],
+      preferences: req.user.isOwner ? state.preferences : defaultPreferences(req.user.uid),
+      isOwner: req.user.isOwner,
     });
   } catch (err) {
-    handleApiError(res, err, 'Failed to load library from Google Drive.');
+    handleApiError(res, err, 'Failed to load library.');
   }
 });
 
-// Update book metadata or reading progress
+// Update book metadata or reading progress (owner only)
 app.patch('/api/books/:bookId', requireOwner, async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
@@ -720,10 +732,10 @@ app.patch('/api/books/:bookId', requireOwner, async (req, res) => {
   }
 });
 
-// Load chapter list (TOC) for a book from Drive toc.json (1 call, cached)
-app.get('/api/books/:bookId/chapters', requireOwner, async (req, res) => {
+// Load chapter list (TOC) for a book from Drive toc.json (any signed-in user, no Drive OAuth needed!)
+app.get('/api/books/:bookId/chapters', requireAuth, async (req, res) => {
   try {
-    const driveToken = getDriveToken(req);
+    const driveToken = getOptionalDriveToken(req);
     const { bookId } = req.params;
     const state = await loadLibraryState(driveToken, req.user.uid);
     const book = state.books.find((b) => b.id === bookId);
@@ -736,7 +748,7 @@ app.get('/api/books/:bookId/chapters', requireOwner, async (req, res) => {
   }
 });
 
-// Update reader preferences & stats in library.json
+// Update reader preferences & stats in library.json (owner only)
 app.put('/api/preferences', requireOwner, async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
@@ -755,7 +767,7 @@ app.put('/api/preferences', requireOwner, async (req, res) => {
   }
 });
 
-// Upsert bookmark in library.json
+// Upsert bookmark in library.json (owner only)
 app.put('/api/bookmarks/:bookmarkId', requireOwner, async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
@@ -791,7 +803,7 @@ app.put('/api/bookmarks/:bookmarkId', requireOwner, async (req, res) => {
   }
 });
 
-// Delete bookmark from library.json
+// Delete bookmark from library.json (owner only)
 app.delete('/api/bookmarks/:bookmarkId', requireOwner, async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
@@ -805,7 +817,7 @@ app.delete('/api/bookmarks/:bookmarkId', requireOwner, async (req, res) => {
   }
 });
 
-// Preview parsed book metadata & chapter list before importing
+// Preview parsed book metadata & chapter list before importing (owner only)
 app.post('/api/books/preview', requireOwner, upload.array('files', 50), async (req, res) => {
   try {
     const parsed = await parseUploadedFiles(req.files);
@@ -831,7 +843,7 @@ app.post('/api/books/preview', requireOwner, upload.array('files', 50), async (r
   }
 });
 
-// Import a book -> saves to Google Drive + library.json (deduplicates automatically!)
+// Import a book -> saves to Google Drive + library.json (owner only)
 app.post('/api/books/import', requireOwner, upload.array('files', 50), async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
@@ -893,7 +905,7 @@ app.post('/api/books/import', requireOwner, upload.array('files', 50), async (re
   }
 });
 
-// Append only NEW chapters to an existing ongoing book
+// Append only NEW chapters to an existing ongoing book (owner only)
 app.post('/api/books/:bookId/append', requireOwner, upload.array('files', 50), async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
@@ -918,8 +930,8 @@ app.post('/api/books/:bookId/append', requireOwner, upload.array('files', 50), a
   }
 });
 
-// Fetch chapter content directly from Drive chunk file (cached in memory for 5 min, 0 Firestore reads!)
-app.get('/api/chapters/:chapterId/content', requireOwner, async (req, res) => {
+// Fetch chapter content directly from Drive chunk file (any signed-in user, no Drive OAuth needed!)
+app.get('/api/chapters/:chapterId/content', requireAuth, async (req, res) => {
   try {
     const driveFileId = String(req.query.driveFileId || '').trim();
     const chapterNumber = String(req.query.chapterNumber || '').trim();
@@ -929,7 +941,7 @@ app.get('/api/chapters/:chapterId/content', requireOwner, async (req, res) => {
 
     let data = getCachedJson(`file:${driveFileId}`);
     if (!data) {
-      const driveToken = getDriveToken(req);
+      const driveToken = getOptionalDriveToken(req);
       data = await downloadFileJson(driveToken, driveFileId);
       setCachedJson(`file:${driveFileId}`, data);
     }
@@ -951,10 +963,10 @@ app.get('/api/chapters/:chapterId/content', requireOwner, async (req, res) => {
   }
 });
 
-// Fast in-book full-text search using per-book search-index.json in Google Drive
-app.get('/api/books/:bookId/search', requireOwner, async (req, res) => {
+// Fast in-book full-text search using per-book search-index.json (any signed-in user, no Drive OAuth needed!)
+app.get('/api/books/:bookId/search', requireAuth, async (req, res) => {
   try {
-    const driveToken = getDriveToken(req);
+    const driveToken = getOptionalDriveToken(req);
     const { bookId } = req.params;
     const queryStr = String(req.query.q || '').trim();
     if (queryStr.length < 2) return res.json({ matches: [] });

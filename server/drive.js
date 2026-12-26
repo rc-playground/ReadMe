@@ -4,6 +4,7 @@
  */
 
 export const DRIVE_ROOT_FOLDER_ID = '1JaEQVlnvRR0lIse9gD93GJFCm9GiR0zI';
+export const DRIVE_LIBRARY_FILE_ID = '1hvD3CULBgSLV_1Y1gfR7pgHBVg71p40o';
 
 export const DRIVE_CATEGORY_FOLDERS = {
   Novels: '1GYQxLzRkZHNrUpzRLNBvAvTlfjhaEASS',
@@ -235,6 +236,15 @@ export async function upsertJsonFile(token, parentId, name, jsonObj, existingFil
 }
 
 export async function downloadFileBuffer(token, fileId) {
+  if (!token) {
+    const publicUrl = `https://drive.google.com/uc?export=download&confirm=t&id=${encodeURIComponent(fileId)}`;
+    const res = await fetch(publicUrl, { redirect: 'follow' });
+    if (!res.ok) {
+      throw new Error(`Public Google Drive download failed (${res.status}). Make sure the ReadMe folder is shared as "Anyone with the link can view".`);
+    }
+    const arr = await res.arrayBuffer();
+    return Buffer.from(arr);
+  }
   const res = await driveFetch(
     token,
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`

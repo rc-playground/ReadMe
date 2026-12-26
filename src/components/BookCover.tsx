@@ -50,7 +50,13 @@ export function BookCover({
     >
       <div className="flex items-center justify-between">
         <span className="text-[10px] uppercase tracking-widest font-semibold text-white/50">
-          {contentType === 'manga' ? 'Manga' : contentType === 'ebook' ? 'Ebook' : 'Novel'}
+          {contentType === 'manga'
+            ? 'Manga'
+            : contentType === 'webtoon'
+              ? 'Webtoon'
+              : contentType === 'ebook'
+                ? 'Ebook'
+                : 'Novel'}
         </span>
         <span className="w-5 h-0.5 rounded-full bg-[#8b6cff]/60" />
       </div>

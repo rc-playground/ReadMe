@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   List,
+  Loader2,
   Pause,
   Play,
   RotateCcw,
@@ -16,6 +17,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { DriveAuthNeededError, fetchChapterContent } from '../api';
 import type {
   Book,
   Bookmark,
@@ -37,6 +39,7 @@ interface ChapterReaderProps {
   onUpdatePreferences: (updates: Partial<ReaderPreferences>) => void;
   onSaveBookmark: (data: { excerpt: string; note: string }) => Promise<void>;
   onDeleteBookmark: (bookmarkId: string) => Promise<void>;
+  onRequireDriveAuth: () => Promise<boolean>;
 }
 
 const FONT_CLASS_MAP: Record<ReaderFontFamily, string> = {
@@ -57,20 +60,31 @@ export function ChapterReader({
   onUpdatePreferences,
   onSaveBookmark,
   onDeleteBookmark,
+  onRequireDriveAuth,
 }: ChapterReaderProps) {
   const [showToc, setShowToc] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showBookmarkModal, setShowBookmarkModal] = useState(false);
   const [tocQuery, setTocQuery] = useState('');
 
+  // Drive-backed chapter content state
+  const [loadedContent, setLoadedContent] = useState<string>(chapter.content || '');
+  const [loadedPages, setLoadedPages] = useState<string[]>(chapter.pages || []);
+  const [contentLoading, setContentLoading] = useState(false);
+  const [contentError, setContentError] = useState<string | null>(null);
+  const [needsDriveReconnect, setNeedsDriveReconnect] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
   // Bookmark form state
   const [excerpt, setExcerpt] = useState(chapterBookmark?.excerpt || '');
   const [note, setNote] = useState(chapterBookmark?.note || '');
   const [savingBookmark, setSavingBookmark] = useState(false);
 
-  // Manga display mode
-  const [mangaMode, setMangaMode] = useState<'strip' | 'single'>('strip');
-  const [mangaPageIndex, setMangaPageIndex] = useState(0);
+  // Manga vs Webtoon display mode (Webtoon defaults to vertical strip; Manga defaults to single page)
+  const [imageMode, setImageMode] = useState<'strip' | 'single'>(() =>
+    book.contentType === 'manga' ? 'single' : 'strip'
+  );
+  const [imagePageIndex, setImagePageIndex] = useState(0);
 
   // Text-to-Speech (browser SpeechSynthesis)
   const [ttsPlaying, setTtsPlaying] = useState(false);
@@ -86,18 +100,60 @@ export function ChapterReader({
   const nextChapter =
     currentIdx >= 0 && currentIdx < chapters.length - 1 ? chapters[currentIdx + 1] : null;
 
+  // Load chapter content from Google Drive if Drive-backed, else use inline content
+  useEffect(() => {
+    let cancelled = false;
+    setContentError(null);
+    setNeedsDriveReconnect(false);
+
+    if (!chapter.driveFileId) {
+      setLoadedContent(chapter.content || '');
+      setLoadedPages(chapter.pages || []);
+      setContentLoading(false);
+      return;
+    }
+
+    setContentLoading(true);
+    fetchChapterContent(chapter.id, true)
+      .then((data) => {
+        if (cancelled) return;
+        setLoadedContent(data.content || '');
+        setLoadedPages(data.pages || []);
+        setContentLoading(false);
+
+        // Silently prefetch next chapter in background for instant Next click
+        if (nextChapter?.driveFileId) {
+          fetchChapterContent(nextChapter.id, true).catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setContentLoading(false);
+        if (err instanceof DriveAuthNeededError) {
+          setNeedsDriveReconnect(true);
+          setContentError(err.message);
+        } else {
+          setContentError(err instanceof Error ? err.message : 'Failed to load chapter.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [chapter.id, chapter.driveFileId, chapter.content, chapter.pages, nextChapter?.id, nextChapter?.driveFileId, reloadNonce]);
+
   const paragraphs = useMemo(() => {
     if (chapter.chapterType === 'images') return [];
-    return (chapter.content || '')
+    return (loadedContent || '')
       .split(/\n{2,}/)
       .map((p) => p.trim())
       .filter(Boolean);
-  }, [chapter.content, chapter.chapterType]);
+  }, [loadedContent, chapter.chapterType]);
 
   // Reset scroll to top & stop TTS on chapter change
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-    setMangaPageIndex(0);
+    setImagePageIndex(0);
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
       setTtsPlaying(false);
@@ -146,7 +202,7 @@ export function ChapterReader({
       setTtsPlaying(false);
       return;
     }
-    const utterance = new SpeechSynthesisUtterance(`${chapter.title}. ${chapter.content}`);
+    const utterance = new SpeechSynthesisUtterance(`${chapter.title}. ${loadedContent}`);
     utterance.rate = ttsRate;
     utterance.onend = () => setTtsPlaying(false);
     utterance.onerror = () => setTtsPlaying(false);
@@ -208,6 +264,7 @@ export function ChapterReader({
 
           <div className="flex items-center gap-1.5">
             {chapter.chapterType === 'text' &&
+              loadedContent &&
               typeof window !== 'undefined' &&
               'speechSynthesis' in window && (
                 <button
@@ -218,7 +275,11 @@ export function ChapterReader({
                   }`}
                   title="Listen to chapter"
                 >
-                  {ttsPlaying ? <Pause className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  {ttsPlaying ? (
+                    <Pause className="w-3.5 h-3.5" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  )}
                   <span className="hidden sm:inline">{ttsPlaying ? 'Stop' : 'Listen'}</span>
                 </button>
               )}
@@ -262,7 +323,7 @@ export function ChapterReader({
         </div>
       </header>
 
-      {/* Main Reading Column (Matches Fenrir Realm screenshot aesthetic) */}
+      {/* Main Reading Column */}
       <main
         className="mx-auto px-5 sm:px-8 pt-12 pb-20"
         style={{
@@ -271,9 +332,7 @@ export function ChapterReader({
       >
         {/* Centered Chapter Heading + Metadata Row */}
         <div className="text-center mb-12">
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight">
-            {chapter.title}
-          </h1>
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight">{chapter.title}</h1>
           <div
             className="mt-3 flex items-center justify-center gap-3 text-xs"
             style={{ color: theme.muted }}
@@ -290,26 +349,62 @@ export function ChapterReader({
           </div>
         </div>
 
-        {/* Manga Reader Mode */}
-        {chapter.chapterType === 'images' ? (
+        {/* Loading / Drive Reconnect State */}
+        {contentLoading ? (
+          <div className="py-24 flex flex-col items-center justify-center gap-3">
+            <Loader2 className="w-7 h-7 animate-spin text-[#a78bfa]" />
+            <p className="text-xs" style={{ color: theme.muted }}>
+              Loading chapter from Google Drive…
+            </p>
+          </div>
+        ) : contentError ? (
+          <div
+            role="alert"
+            className="rounded-2xl border p-8 text-center space-y-4"
+            style={{ borderColor: theme.border, backgroundColor: theme.surface }}
+          >
+            <p className="text-sm font-medium text-rose-300">{contentError}</p>
+            {needsDriveReconnect ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await onRequireDriveAuth();
+                  if (ok) setReloadNonce((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#7c5cff] hover:bg-[#6b48ff] px-5 py-2.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                Connect Google Drive
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className="inline-flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/15 px-4 py-2 text-xs font-medium cursor-pointer"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        ) : chapter.chapterType === 'images' ? (
+          /* Manga / Webtoon Image Reader Mode */
           <div className="space-y-6">
             <div className="flex items-center justify-center gap-2">
               <button
                 type="button"
-                onClick={() => setMangaMode('strip')}
+                onClick={() => setImageMode('strip')}
                 className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                  mangaMode === 'strip'
+                  imageMode === 'strip'
                     ? 'bg-[#7c5cff] text-white'
                     : 'bg-white/5 hover:bg-white/10'
                 }`}
               >
-                Vertical Strip ({chapter.pages.length} pages)
+                Vertical Strip ({loadedPages.length} pages)
               </button>
               <button
                 type="button"
-                onClick={() => setMangaMode('single')}
+                onClick={() => setImageMode('single')}
                 className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                  mangaMode === 'single'
+                  imageMode === 'single'
                     ? 'bg-[#7c5cff] text-white'
                     : 'bg-white/5 hover:bg-white/10'
                 }`}
@@ -318,9 +413,9 @@ export function ChapterReader({
               </button>
             </div>
 
-            {mangaMode === 'strip' ? (
+            {imageMode === 'strip' ? (
               <div className="flex flex-col items-center gap-1">
-                {chapter.pages.map((src, idx) => (
+                {loadedPages.map((src, idx) => (
                   <img
                     key={idx}
                     src={src}
@@ -332,33 +427,33 @@ export function ChapterReader({
               </div>
             ) : (
               <div className="flex flex-col items-center space-y-4">
-                {chapter.pages[mangaPageIndex] && (
+                {loadedPages[imagePageIndex] && (
                   <img
-                    src={chapter.pages[mangaPageIndex]}
-                    alt={`Page ${mangaPageIndex + 1}`}
+                    src={loadedPages[imagePageIndex]}
+                    alt={`Page ${imagePageIndex + 1}`}
                     className="w-full max-w-3xl rounded-lg shadow-xl cursor-pointer"
                     onClick={() =>
-                      setMangaPageIndex((i) => Math.min(chapter.pages.length - 1, i + 1))
+                      setImagePageIndex((i) => Math.min(loadedPages.length - 1, i + 1))
                     }
                   />
                 )}
                 <div className="flex items-center gap-4 text-xs">
                   <button
                     type="button"
-                    disabled={mangaPageIndex === 0}
-                    onClick={() => setMangaPageIndex((i) => Math.max(0, i - 1))}
+                    disabled={imagePageIndex === 0}
+                    onClick={() => setImagePageIndex((i) => Math.max(0, i - 1))}
                     className="rounded-lg px-3 py-1.5 bg-white/10 disabled:opacity-40 cursor-pointer"
                   >
                     Prev Page
                   </button>
                   <span>
-                    Page {mangaPageIndex + 1} / {chapter.pages.length}
+                    Page {imagePageIndex + 1} / {loadedPages.length}
                   </span>
                   <button
                     type="button"
-                    disabled={mangaPageIndex >= chapter.pages.length - 1}
+                    disabled={imagePageIndex >= loadedPages.length - 1}
                     onClick={() =>
-                      setMangaPageIndex((i) => Math.min(chapter.pages.length - 1, i + 1))
+                      setImagePageIndex((i) => Math.min(loadedPages.length - 1, i + 1))
                     }
                     className="rounded-lg px-3 py-1.5 bg-white/10 disabled:opacity-40 cursor-pointer"
                   >
@@ -493,7 +588,7 @@ export function ChapterReader({
         </div>
       )}
 
-      {/* Reader Settings Drawer ("All the Pizzazz") */}
+      {/* Reader Settings Drawer */}
       {showSettings && (
         <div
           className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex justify-end"
@@ -512,7 +607,6 @@ export function ChapterReader({
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-6">
-              {/* Theme Swatches */}
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#8d8d9e] mb-2.5">
                   Theme
@@ -545,7 +639,6 @@ export function ChapterReader({
                 </div>
               </div>
 
-              {/* Font Family */}
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#8d8d9e] mb-2.5">
                   Font Family
@@ -575,7 +668,6 @@ export function ChapterReader({
                 </div>
               </div>
 
-              {/* Font Size */}
               <div>
                 <div className="flex justify-between text-xs mb-2">
                   <span className="text-[#9ca3af] font-medium">Font Size</span>
@@ -592,7 +684,6 @@ export function ChapterReader({
                 />
               </div>
 
-              {/* Line Height */}
               <div>
                 <div className="flex justify-between text-xs mb-2">
                   <span className="text-[#9ca3af] font-medium">Line Height</span>
@@ -611,7 +702,6 @@ export function ChapterReader({
                 />
               </div>
 
-              {/* Paragraph Spacing */}
               <div>
                 <div className="flex justify-between text-xs mb-2">
                   <span className="text-[#9ca3af] font-medium">Paragraph Spacing</span>
@@ -632,7 +722,6 @@ export function ChapterReader({
                 />
               </div>
 
-              {/* Column Width */}
               <div>
                 <div className="flex justify-between text-xs mb-2">
                   <span className="text-[#9ca3af] font-medium">Column Width</span>
@@ -649,7 +738,6 @@ export function ChapterReader({
                 />
               </div>
 
-              {/* Text Alignment */}
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#8d8d9e] mb-2.5">
                   Alignment
@@ -682,8 +770,7 @@ export function ChapterReader({
                 </div>
               </div>
 
-              {/* TTS Speed */}
-              {chapter.chapterType === 'text' && (
+              {chapter.chapterType === 'text' && loadedContent && (
                 <div>
                   <div className="flex justify-between text-xs mb-2">
                     <span className="text-[#9ca3af] font-medium">Audio Speed (TTS)</span>
@@ -703,7 +790,11 @@ export function ChapterReader({
                     onClick={toggleTts}
                     className="mt-2.5 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#222231] hover:bg-[#2b2b3d] py-2 text-xs font-medium text-white cursor-pointer"
                   >
-                    {ttsPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    {ttsPlaying ? (
+                      <Pause className="w-3.5 h-3.5" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
+                    )}
                     {ttsPlaying ? 'Stop Reading Aloud' : 'Read Chapter Aloud'}
                   </button>
                 </div>

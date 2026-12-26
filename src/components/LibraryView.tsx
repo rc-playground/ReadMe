@@ -346,7 +346,7 @@ export function LibraryView({
 
         {/* Content Type & Tag Chips */}
         <div className="flex flex-wrap items-center gap-2">
-          {(['all', 'webnovel', 'ebook', 'manga'] as const).map((t) => (
+          {(['all', 'webnovel', 'ebook', 'manga', 'webtoon'] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -424,7 +424,9 @@ export function LibraryView({
                           ? 'Novel'
                           : book.contentType === 'manga'
                             ? 'Manga'
-                            : 'Ebook'}
+                            : book.contentType === 'webtoon'
+                              ? 'Webtoon'
+                              : 'Ebook'}
                       </span>
                       <span className="rounded-md bg-black/75 backdrop-blur-sm px-1.5 py-0.5 text-[10px] font-medium text-[#c4b5fd]">
                         {book.chapterCount} ch

@@ -18,7 +18,7 @@ rules_version = '2';
 //   - title: string (required, 1..300)
 //   - author: string (required, 1..200)
 //   - synopsis: string (optional, 0..5000)
-//   - contentType: string (required, enum: webnovel|ebook|manga)
+//   - contentType: string (required, enum: webnovel|ebook|manga|webtoon)
 //   - status: string (required, enum: reading|plan_to_read|completed|on_hold|dropped)
 //   - tags: list (optional, max 20 items)
 //   - coverDataUrl: string (optional, 0..450000, empty or http(s):// or data:image/)
@@ -26,6 +26,11 @@ rules_version = '2';
 //   - currentChapterNumber: int (required, 0..chapterCount)
 //   - currentChapterId: string (optional, 0..128)
 //   - totalWords: int (optional, >= 0, immutable on client)
+//   - driveFolderId: string (optional, 0..128, immutable on client)
+//   - driveCategory: string (optional, enum: ''|Novels|Manga|Webtoon, immutable on client)
+//   - driveSearchIndexFileId: string (optional, 0..128, immutable on client)
+//   - driveMetadataFileId: string (optional, 0..128, immutable on client)
+//   - processedSourceIds: list (optional, max 2000 items, immutable on client)
 //   - createdAt: string (required, 1..64, immutable on client)
 //   - updatedAt: string (required, 1..64)
 //   - lastReadAt: string (optional, 0..64)
@@ -39,8 +44,10 @@ rules_version = '2';
 //   - chapterNumber: int (required, >= 1)
 //   - title: string (required, 1..300)
 //   - chapterType: string (required, enum: text|images)
+//   - driveFileId: string (optional, 0..128)
 //   - content: string (optional, 0..800000)
 //   - pages: list (optional)
+//   - pageCount: int (optional, >= 0)
 //   - wordCount: int (required, >= 0)
 //   - readTimeMinutes: int (required, >= 0)
 //   - contentHash: string (required, 1..64)
@@ -164,7 +171,9 @@ service cloud.firestore {
       return hasOnlyAllowedFields([
           'ownerId', 'title', 'author', 'synopsis', 'contentType', 'status',
           'tags', 'coverDataUrl', 'chapterCount', 'currentChapterNumber',
-          'currentChapterId', 'totalWords', 'createdAt', 'updatedAt', 'lastReadAt'
+          'currentChapterId', 'totalWords', 'driveFolderId', 'driveCategory',
+          'driveSearchIndexFileId', 'driveMetadataFileId', 'processedSourceIds',
+          'createdAt', 'updatedAt', 'lastReadAt'
         ]) &&
         hasRequiredFields([
           'ownerId', 'title', 'author', 'contentType', 'status',
@@ -175,7 +184,7 @@ service cloud.firestore {
         isValidString(data.title, 1, 300) &&
         isValidString(data.author, 1, 200) &&
         isValidOptionalString(data, 'synopsis', 5000) &&
-        data.contentType in ['webnovel', 'ebook', 'manga'] &&
+        data.contentType in ['webnovel', 'ebook', 'manga', 'webtoon'] &&
         data.status in ['reading', 'plan_to_read', 'completed', 'on_hold', 'dropped'] &&
         (!('tags' in data) || (data.tags is list && data.tags.size() <= 20)) &&
         (!('coverDataUrl' in data) || isValidCoverUrl(data.coverDataUrl)) &&
@@ -186,9 +195,24 @@ service cloud.firestore {
         data.currentChapterNumber <= data.chapterCount &&
         isValidOptionalString(data, 'currentChapterId', 128) &&
         isValidOptionalNonNegInt(data, 'totalWords') &&
+        isValidOptionalString(data, 'driveFolderId', 128) &&
+        (!('driveCategory' in data) || (data.driveCategory is string && data.driveCategory in ['', 'Novels', 'Manga', 'Webtoon'])) &&
+        isValidOptionalString(data, 'driveSearchIndexFileId', 128) &&
+        isValidOptionalString(data, 'driveMetadataFileId', 128) &&
+        (!('processedSourceIds' in data) || (data.processedSourceIds is list && data.processedSourceIds.size() <= 2000)) &&
         isValidString(data.createdAt, 1, 64) &&
         isValidString(data.updatedAt, 1, 64) &&
         isValidOptionalString(data, 'lastReadAt', 64);
+    }
+
+    function hasValidBookmarkParents(bookId, chapterId) {
+      let bookPath = /databases/$(database)/documents/books/$(bookId);
+      let chapterPath = /databases/$(database)/documents/chapters/$(chapterId);
+      return exists(bookPath) &&
+        get(bookPath).data.ownerId == request.auth.uid &&
+        exists(chapterPath) &&
+        get(chapterPath).data.ownerId == request.auth.uid &&
+        get(chapterPath).data.bookId == bookId;
     }
 
     function isValidBookmark(data) {
@@ -257,7 +281,11 @@ service cloud.firestore {
       allow create: if false;
       allow update: if isDocOwner() &&
         uidNotModified() &&
-        areImmutableFieldsUnchanged(['ownerId', 'chapterCount', 'totalWords', 'createdAt']) &&
+        areImmutableFieldsUnchanged([
+          'ownerId', 'chapterCount', 'totalWords', 'createdAt',
+          'driveFolderId', 'driveCategory', 'driveSearchIndexFileId',
+          'driveMetadataFileId', 'processedSourceIds'
+        ]) &&
         isValidBook(request.resource.data);
       allow delete: if false;
     }
@@ -271,7 +299,8 @@ service cloud.firestore {
       allow read: if isDocOwner();
       allow create: if isAuthorizedUser() &&
         uidUnchanged() &&
-        isValidBookmark(request.resource.data);
+        isValidBookmark(request.resource.data) &&
+        hasValidBookmarkParents(request.resource.data.bookId, request.resource.data.chapterId);
       allow update: if isDocOwner() &&
         uidNotModified() &&
         areImmutableFieldsUnchanged(['ownerId', 'bookId', 'chapterId', 'createdAt']) &&

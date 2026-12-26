@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { clearAccessToken, setAccessToken } from './services/googleAuth';
 
 export const ALLOWED_EMAIL = 'sharamsha2002@gmail.com';
 
@@ -67,7 +68,11 @@ export function getStandaloneUrl(): string {
   return url.toString();
 }
 
-export async function signInWithGoogle(): Promise<{ needsExternalBrowser?: boolean; error?: string }> {
+export async function signInWithGoogle(): Promise<{
+  needsExternalBrowser?: boolean;
+  error?: string;
+  driveConnected?: boolean;
+}> {
   const standaloneUrl = new URL(window.location.href);
   if (standaloneUrl.hostname === '127.0.0.1') {
     standaloneUrl.hostname = 'localhost';
@@ -77,9 +82,15 @@ export async function signInWithGoogle(): Promise<{ needsExternalBrowser?: boole
 
   try {
     const provider = new GoogleAuthProvider();
+    provider.addScope('https://www.googleapis.com/auth/drive');
     provider.setCustomParameters({ prompt: 'select_account' });
-    await signInWithPopup(auth, provider);
-    return {};
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      setAccessToken(credential.accessToken);
+      return { driveConnected: true };
+    }
+    return { driveConnected: false };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
     if (
@@ -101,5 +112,6 @@ export async function signInWithGoogle(): Promise<{ needsExternalBrowser?: boole
 }
 
 export async function signOutUser(): Promise<void> {
+  clearAccessToken();
   await signOut(auth);
 }

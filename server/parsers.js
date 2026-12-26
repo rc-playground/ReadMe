@@ -13,8 +13,20 @@ const xmlParser = new XMLParser({
 
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
 const TEXT_EXTS = new Set(['.txt', '.md', '.html', '.xhtml', '.htm']);
+export const SUPPORTED_UPLOAD_EXTS = new Set([
+  '.epub',
+  '.txt',
+  '.md',
+  '.html',
+  '.xhtml',
+  '.htm',
+  '.zip',
+  '.cbz',
+]);
+
 const MAX_COVER_BYTES = 350 * 1024;
-const MAX_CHAPTER_BYTES = 750 * 1024;
+// Chapters live in Google Drive (not limited by Firestore's 1 MiB doc cap)
+const MAX_DRIVE_CHAPTER_BYTES = 18 * 1024 * 1024;
 
 function sha256(input) {
   return crypto.createHash('sha256').update(input).digest('hex');
@@ -30,6 +42,91 @@ function mimeFromExt(filename) {
 
 function naturalSort(a, b) {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+/**
+ * Lightweight zero-dependency PNG/JPEG/WebP dimension reader for Manga vs. Webtoon auto-detection.
+ */
+function getImageDimensions(buf) {
+  if (!buf || buf.length < 24) return null;
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR width at 16..19, height at 20..23
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    if (width > 0 && height > 0) return { width, height };
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP' &&
+    buf.length >= 30
+  ) {
+    const chunk = buf.toString('ascii', 12, 16);
+    if (chunk === 'VP8X') {
+      const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      return { width, height };
+    }
+    if (chunk === 'VP8 ' && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+      const width = buf.readUInt16LE(26) & 0x3fff;
+      const height = buf.readUInt16LE(28) & 0x3fff;
+      return { width, height };
+    }
+    if (chunk === 'VP8L' && buf[20] === 0x2f) {
+      const bits = buf.readUInt32LE(21);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      return { width, height };
+    }
+  }
+
+  // JPEG: FF D8
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < buf.length) {
+      if (buf[offset] !== 0xff) {
+        offset++;
+        continue;
+      }
+      const marker = buf[offset + 1];
+      offset += 2;
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01) continue;
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        if (offset + 7 <= buf.length) {
+          const height = buf.readUInt16BE(offset + 3);
+          const width = buf.readUInt16BE(offset + 5);
+          if (width > 0 && height > 0) return { width, height };
+        }
+        break;
+      }
+      offset += segLen;
+    }
+  }
+
+  return null;
+}
+
+function detectImageFormatType(sampleBuffers) {
+  const ratios = [];
+  for (const buf of sampleBuffers.slice(0, 8)) {
+    const dim = getImageDimensions(buf);
+    if (dim && dim.width > 0) {
+      ratios.push(dim.height / dim.width);
+    }
+  }
+  if (ratios.length === 0) return 'manga';
+  const avgRatio = ratios.reduce((a, b) => a + b, 0) / ratios.length;
+  // Standard manga pages are ~1.4-1.55 aspect ratio; webtoon vertical strips are >= 1.85
+  return avgRatio >= 1.85 ? 'webtoon' : 'manga';
 }
 
 function cleanText(raw) {
@@ -49,8 +146,8 @@ function countWords(text) {
   return trimmed.split(/\s+/).length;
 }
 
-function estimateReadTime(wordCount, isManga = false, pageCount = 0) {
-  if (isManga) {
+function estimateReadTime(wordCount, isImage = false, pageCount = 0) {
+  if (isImage) {
     return Math.max(1, Math.round(pageCount * 0.4));
   }
   return Math.max(1, Math.round(wordCount / 230));
@@ -74,7 +171,6 @@ function extractTextFromHtml(html) {
   const $ = cheerio.load(html);
   $('script, style, nav, svg, noscript, iframe, head').remove();
 
-  // Extract candidate heading
   const heading =
     $('h1').first().text().trim() ||
     $('h2').first().text().trim() ||
@@ -83,20 +179,16 @@ function extractTextFromHtml(html) {
 
   const blocks = [];
   const body = $('body').length ? $('body') : $.root();
-
-  // Convert <br> to newlines inside block elements
   body.find('br').replaceWith('\n');
 
   const blockEls = body.find('p, h1, h2, h3, h4, blockquote, li, pre');
   if (blockEls.length > 0) {
     blockEls.each((_, el) => {
-      // Avoid duplicating nested blocks
       if ($(el).find('p, blockquote, li').length > 0) return;
       const text = cleanText($(el).text());
       if (text) blocks.push(text);
     });
   } else {
-    // Fallback for div-based epubs
     body.find('div').each((_, el) => {
       if ($(el).children('div, p').length > 0) return;
       const text = cleanText($(el).text());
@@ -135,7 +227,6 @@ async function parseEpubBuffer(buffer, originalName) {
   const zip = await JSZip.loadAsync(buffer);
   const fallbackTitle = path.basename(originalName, path.extname(originalName)).replace(/[_-]+/g, ' ').trim();
 
-  // 1. Find OPF path from META-INF/container.xml
   let opfPath = '';
   const containerFile = zip.file('META-INF/container.xml');
   if (containerFile) {
@@ -162,7 +253,6 @@ async function parseEpubBuffer(buffer, originalName) {
   const manifestItems = toArray(pkg.manifest?.item || pkg['opf:manifest']?.['opf:item']);
   const spineItems = toArray(pkg.spine?.itemref || pkg['opf:spine']?.['opf:itemref']);
 
-  // Build manifest map
   const manifestById = new Map();
   for (const item of manifestItems) {
     if (item?.['@_id']) {
@@ -175,7 +265,6 @@ async function parseEpubBuffer(buffer, originalName) {
     }
   }
 
-  // Extract metadata
   const titleNodes = toArray(metadata['dc:title'] || metadata.title);
   const title = extractTextValue(titleNodes[0]) || fallbackTitle || 'Untitled Book';
 
@@ -192,8 +281,10 @@ async function parseEpubBuffer(buffer, originalName) {
     .filter(Boolean)
     .slice(0, 12);
 
-  // Extract cover image
   let coverDataUrl = '';
+  let coverBuffer = null;
+  let coverMime = 'image/jpeg';
+
   let coverItem = manifestItems.find((it) => String(it['@_properties'] || '').includes('cover-image'));
   if (!coverItem) {
     const metas = toArray(metadata.meta);
@@ -217,15 +308,15 @@ async function parseEpubBuffer(buffer, originalName) {
     const coverPath = resolveZipPath(opfDir, coverItem['@_href']);
     const coverZipEntry = zip.file(coverPath);
     if (coverZipEntry) {
-      const coverBuf = await coverZipEntry.async('nodebuffer');
-      if (coverBuf.length <= MAX_COVER_BYTES) {
-        const mime = coverItem['@_media-type'] || mimeFromExt(coverPath);
-        coverDataUrl = `data:${mime};base64,${coverBuf.toString('base64')}`;
+      coverBuffer = await coverZipEntry.async('nodebuffer');
+      coverMime = coverItem['@_media-type'] || mimeFromExt(coverPath);
+      if (coverBuffer.length <= MAX_COVER_BYTES) {
+        coverDataUrl = `data:${coverMime};base64,${coverBuffer.toString('base64')}`;
       }
     }
   }
 
-  // Parse TOC (EPUB 2 NCX or EPUB 3 Nav) to map href -> chapter title
+  // Parse TOC
   const tocTitlesByPath = new Map();
   const navItem = manifestItems.find((it) => String(it['@_properties'] || '').includes('nav'));
   if (navItem?.['@_href']) {
@@ -275,7 +366,6 @@ async function parseEpubBuffer(buffer, originalName) {
     }
   }
 
-  // Extract chapters from spine
   const chapters = [];
   for (const itemref of spineItems) {
     const idref = itemref?.['@_idref'];
@@ -290,13 +380,11 @@ async function parseEpubBuffer(buffer, originalName) {
 
     const html = await entry.async('string');
     const { heading, content } = extractTextFromHtml(html);
-
-    // Skip empty cover/title boilerplate pages
     if (!content || content.length < 20) continue;
 
     const tocTitle = tocTitlesByPath.get(fullPath) || '';
     const chapterTitle = (tocTitle || heading || `Chapter ${chapters.length + 1}`).slice(0, 280);
-    const truncatedContent = content.slice(0, MAX_CHAPTER_BYTES);
+    const truncatedContent = content.slice(0, MAX_DRIVE_CHAPTER_BYTES);
     const wordCount = countWords(truncatedContent);
 
     chapters.push({
@@ -323,6 +411,8 @@ async function parseEpubBuffer(buffer, originalName) {
     contentType,
     tags,
     coverDataUrl,
+    coverBuffer,
+    coverMime,
     chapters,
   };
 }
@@ -351,7 +441,7 @@ function splitTextIntoChapters(rawText, fallbackTitle) {
       const title = lines[start].replace(/^#{1,3}\s+/, '').trim().slice(0, 280);
       const body = cleanText(lines.slice(start + 1, end).join('\n'));
       if (!body || body.length < 10) continue;
-      const truncated = body.slice(0, MAX_CHAPTER_BYTES);
+      const truncated = body.slice(0, MAX_DRIVE_CHAPTER_BYTES);
       const wordCount = countWords(truncated);
       chapters.push({
         title,
@@ -366,7 +456,7 @@ function splitTextIntoChapters(rawText, fallbackTitle) {
     if (chapters.length > 0) return chapters;
   }
 
-  const truncated = cleaned.slice(0, MAX_CHAPTER_BYTES);
+  const truncated = cleaned.slice(0, MAX_DRIVE_CHAPTER_BYTES);
   const wordCount = countWords(truncated);
   return [
     {
@@ -392,11 +482,10 @@ async function parseZipOrCbzBuffer(buffer, originalName) {
   const imageEntries = entries.filter((f) => IMAGE_EXTS.has(path.extname(f.name).toLowerCase()));
   const textEntries = entries.filter((f) => TEXT_EXTS.has(path.extname(f.name).toLowerCase()));
 
-  // Manga / CBZ mode
+  // Manga or Webtoon archive
   if (originalName.toLowerCase().endsWith('.cbz') || (imageEntries.length > 0 && imageEntries.length >= textEntries.length)) {
     imageEntries.sort((a, b) => naturalSort(a.name, b.name));
 
-    // Group by parent folder
     const groups = new Map();
     for (const img of imageEntries) {
       const dir = path.posix.dirname(img.name);
@@ -406,6 +495,9 @@ async function parseZipOrCbzBuffer(buffer, originalName) {
     }
 
     let coverDataUrl = '';
+    let coverBuffer = null;
+    let coverMime = 'image/jpeg';
+    const sampleBuffers = [];
     const chapters = [];
     const sortedGroupNames = Array.from(groups.keys()).sort(naturalSort);
 
@@ -434,16 +526,20 @@ async function parseZipOrCbzBuffer(buffer, originalName) {
 
       for (const file of files) {
         const buf = await file.async('nodebuffer');
+        if (sampleBuffers.length < 8) sampleBuffers.push(buf);
         const mime = mimeFromExt(file.name);
         const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+        if (!coverBuffer) {
+          coverBuffer = buf;
+          coverMime = mime;
+        }
         if (!coverDataUrl && buf.length <= MAX_COVER_BYTES) {
           coverDataUrl = dataUrl;
         }
-        // Keep each Firestore chapter document safely under 750KB
-        if (currentPages.length > 0 && currentBytes + dataUrl.length > MAX_CHAPTER_BYTES) {
+        if (currentPages.length > 0 && currentBytes + dataUrl.length > MAX_DRIVE_CHAPTER_BYTES) {
           flushChapter(true);
         }
-        if (dataUrl.length <= MAX_CHAPTER_BYTES) {
+        if (dataUrl.length <= MAX_DRIVE_CHAPTER_BYTES) {
           currentPages.push(dataUrl);
           currentBytes += dataUrl.length;
         }
@@ -452,16 +548,20 @@ async function parseZipOrCbzBuffer(buffer, originalName) {
     }
 
     if (chapters.length === 0) {
-      throw new Error('No supported manga images found in this archive (images may exceed per-page size limit).');
+      throw new Error('No supported manga/webtoon images found in this archive.');
     }
 
+    const detectedType = detectImageFormatType(sampleBuffers);
+
     return {
-      title: baseTitle || 'Untitled Manga',
+      title: baseTitle || (detectedType === 'webtoon' ? 'Untitled Webtoon' : 'Untitled Manga'),
       author: 'Unknown Author',
       synopsis: '',
-      contentType: 'manga',
-      tags: ['Manga'],
+      contentType: detectedType,
+      tags: [detectedType === 'webtoon' ? 'Webtoon' : 'Manga'],
       coverDataUrl,
+      coverBuffer,
+      coverMime,
       chapters,
     };
   }
@@ -480,7 +580,7 @@ async function parseZipOrCbzBuffer(buffer, originalName) {
         const { heading, content } = extractTextFromHtml(raw);
         if (!content || content.length < 10) continue;
         const title = (heading || fileLabel || `Chapter ${chapters.length + 1}`).slice(0, 280);
-        const truncated = content.slice(0, MAX_CHAPTER_BYTES);
+        const truncated = content.slice(0, MAX_DRIVE_CHAPTER_BYTES);
         const wordCount = countWords(truncated);
         chapters.push({
           title,
@@ -508,22 +608,20 @@ async function parseZipOrCbzBuffer(buffer, originalName) {
       contentType: 'webnovel',
       tags: [],
       coverDataUrl: '',
+      coverBuffer: null,
+      coverMime: 'image/jpeg',
       chapters,
     };
   }
 
-  throw new Error('Unsupported archive: expected .txt, .md, .html, or manga images inside.');
+  throw new Error('Unsupported archive: expected .txt, .md, .html, or manga/webtoon images inside.');
 }
 
-/**
- * Parses one or more uploaded files (EPUB, TXT, MD, HTML, ZIP, CBZ) into a unified book payload.
- */
 export async function parseUploadedFiles(files) {
   if (!files || files.length === 0) {
     throw new Error('No files were uploaded.');
   }
 
-  // Single EPUB or ZIP/CBZ
   if (files.length === 1) {
     const file = files[0];
     const ext = path.extname(file.originalname).toLowerCase();
@@ -545,6 +643,8 @@ export async function parseUploadedFiles(files) {
         contentType: 'webnovel',
         tags: [],
         coverDataUrl: '',
+        coverBuffer: null,
+        coverMime: 'image/jpeg',
         chapters,
       };
     }
@@ -560,11 +660,13 @@ export async function parseUploadedFiles(files) {
         contentType: 'webnovel',
         tags: [],
         coverDataUrl: '',
+        coverBuffer: null,
+        coverMime: 'image/jpeg',
         chapters: [
           {
             title: (heading || baseTitle || 'Chapter 1').slice(0, 280),
             chapterType: 'text',
-            content: content.slice(0, MAX_CHAPTER_BYTES),
+            content: content.slice(0, MAX_DRIVE_CHAPTER_BYTES),
             pages: [],
             wordCount,
             readTimeMinutes: estimateReadTime(wordCount, false),
@@ -577,33 +679,44 @@ export async function parseUploadedFiles(files) {
     throw new Error(`Unsupported file format "${ext}". Please upload EPUB, TXT, MD, HTML, ZIP, or CBZ.`);
   }
 
-  // Multiple chapter files uploaded together
   const sorted = [...files].sort((a, b) => naturalSort(a.originalname, b.originalname));
-  const firstExt = path.extname(sorted[0].originalname).toLowerCase();
 
-  // Multiple images -> Manga chapter
   if (sorted.every((f) => IMAGE_EXTS.has(path.extname(f.originalname).toLowerCase()))) {
     const pages = [];
     let coverDataUrl = '';
+    let coverBuffer = null;
+    let coverMime = 'image/jpeg';
     let totalBytes = 0;
+    const sampleBuffers = [];
+
     for (const img of sorted) {
+      if (sampleBuffers.length < 8) sampleBuffers.push(img.buffer);
       const mime = mimeFromExt(img.originalname);
       const dataUrl = `data:${mime};base64,${img.buffer.toString('base64')}`;
+      if (!coverBuffer) {
+        coverBuffer = img.buffer;
+        coverMime = mime;
+      }
       if (!coverDataUrl && img.buffer.length <= MAX_COVER_BYTES) {
         coverDataUrl = dataUrl;
       }
-      if (totalBytes + dataUrl.length <= MAX_CHAPTER_BYTES) {
+      if (totalBytes + dataUrl.length <= MAX_DRIVE_CHAPTER_BYTES) {
         pages.push(dataUrl);
         totalBytes += dataUrl.length;
       }
     }
+
+    const detectedType = detectImageFormatType(sampleBuffers);
+
     return {
-      title: 'Uploaded Manga',
+      title: detectedType === 'webtoon' ? 'Uploaded Webtoon' : 'Uploaded Manga',
       author: 'Unknown Author',
       synopsis: '',
-      contentType: 'manga',
-      tags: ['Manga'],
+      contentType: detectedType,
+      tags: [detectedType === 'webtoon' ? 'Webtoon' : 'Manga'],
       coverDataUrl,
+      coverBuffer,
+      coverMime,
       chapters: [
         {
           title: 'Chapter 1',
@@ -618,7 +731,6 @@ export async function parseUploadedFiles(files) {
     };
   }
 
-  // Multiple text/html/epub files -> merge chapters in order
   const mergedChapters = [];
   let meta = null;
   for (const file of sorted) {
@@ -634,6 +746,8 @@ export async function parseUploadedFiles(files) {
     contentType: meta?.contentType || 'webnovel',
     tags: meta?.tags || [],
     coverDataUrl: meta?.coverDataUrl || '',
+    coverBuffer: meta?.coverBuffer || null,
+    coverMime: meta?.coverMime || 'image/jpeg',
     chapters: mergedChapters,
   };
 }

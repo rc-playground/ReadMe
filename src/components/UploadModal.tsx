@@ -310,9 +310,10 @@ export function UploadModal({
                         onChange={(e) => setContentType(e.target.value as ContentType)}
                         className="w-full rounded-lg bg-[#1c1c26] border border-[#2c2c3d] focus:border-[#7c5cff] focus:outline-none px-3 py-2 text-sm text-white"
                       >
-                        <option value="webnovel">Web Novel</option>
-                        <option value="ebook">Ebook</option>
-                        <option value="manga">Manga</option>
+                        <option value="webnovel">Web Novel (→ Drive/Novels)</option>
+                        <option value="ebook">Ebook (→ Drive/Novels)</option>
+                        <option value="manga">Manga (→ Drive/Manga)</option>
+                        <option value="webtoon">Webtoon (→ Drive/Webtoon)</option>
                       </select>
                     </div>
                   </div>

@@ -106,7 +106,11 @@ export function BookDetailView({
     setSearching(true);
     setSearchError(null);
     try {
-      const matches = await searchBookChapters(book.id, searchQuery.trim());
+      const matches = await searchBookChapters(
+        book.id,
+        searchQuery.trim(),
+        Boolean(book.driveSearchIndexFileId)
+      );
       setSearchResults(matches);
     } catch (err: unknown) {
       setSearchError(err instanceof Error ? err.message : 'Search failed.');
@@ -630,6 +634,7 @@ export function BookDetailView({
                     <option value="webnovel">Web Novel</option>
                     <option value="ebook">Ebook</option>
                     <option value="manga">Manga</option>
+                    <option value="webtoon">Webtoon</option>
                   </select>
                 </div>
               </div>
@@ -677,9 +682,10 @@ export function BookDetailView({
       {confirmDelete && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-2xl bg-[#16161e] border border-[#2a2a3a] p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-semibold text-white">Delete &ldquo;{book.title}&rdquo;?</h3>
+            <h3 className="text-base font-semibold text-white">Remove &ldquo;{book.title}&rdquo;?</h3>
             <p className="text-xs text-[#9ca3af] leading-relaxed">
-              This permanently removes the book, all {book.chapterCount} chapters, and its bookmarks.
+              This removes the book ({book.chapterCount} chapters) and its bookmarks from your
+              ReadMe library. Your files in Google Drive will stay untouched.
             </p>
             <div className="flex justify-end gap-2.5 pt-2">
               <button
@@ -696,7 +702,7 @@ export function BookDetailView({
                 disabled={deleting}
                 className="rounded-lg bg-rose-600 hover:bg-rose-500 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
               >
-                {deleting ? 'Deleting…' : 'Delete Book'}
+                {deleting ? 'Removing…' : 'Remove from Library'}
               </button>
             </div>
           </div>

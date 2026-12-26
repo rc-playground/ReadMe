@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -11,7 +11,16 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { BookOpen, Flame, LogOut, Plus } from 'lucide-react';
+import {
+  BookOpen,
+  CheckCircle2,
+  Flame,
+  HardDrive,
+  LogOut,
+  Plus,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import {
   auth,
   db,
@@ -20,6 +29,16 @@ import {
   OperationType,
   signOutUser,
 } from './firebase';
+import {
+  connectGoogleDriveInteractive,
+  DriveAuthNeededError,
+  syncFromDrive,
+} from './api';
+import {
+  clearAccessToken,
+  hasValidAccessToken,
+  initGoogleAuth,
+} from './services/googleAuth';
 import type { Book, Bookmark, Chapter, ReaderPreferences } from './types';
 import { DEFAULT_PREFERENCES } from './types';
 import { AuthGate } from './components/AuthGate';
@@ -33,6 +52,7 @@ type ViewMode = 'library' | 'book' | 'reader';
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [driveConnected, setDriveConnected] = useState(() => hasValidAccessToken());
 
   const [books, setBooks] = useState<Book[]>([]);
   const [booksLoading, setBooksLoading] = useState(true);
@@ -42,6 +62,14 @@ export default function App() {
     ownerId: '',
     updatedAt: '',
   });
+
+  // Drive sync state
+  const [syncing, setSyncing] = useState(false);
+  const [syncBanner, setSyncBanner] = useState<{
+    kind: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const autoSyncedRef = useRef(false);
 
   // Navigation state
   const [view, setView] = useState<ViewMode>('library');
@@ -56,6 +84,81 @@ export default function App() {
   const [uploadModalMode, setUploadModalMode] = useState<'new' | 'append' | null>(null);
 
   const authorized = Boolean(user && isAuthorizedEmail(user.email, user.emailVerified));
+
+  // Initialize GSI client when script loads
+  useEffect(() => {
+    initGoogleAuth();
+  }, []);
+
+  const handleConnectDrive = useCallback(async (): Promise<boolean> => {
+    try {
+      const ok = await connectGoogleDriveInteractive();
+      setDriveConnected(ok || hasValidAccessToken());
+      if (ok || hasValidAccessToken()) {
+        setSyncBanner({ kind: 'success', text: 'Google Drive connected.' });
+        return true;
+      }
+      return false;
+    } catch (err: unknown) {
+      setSyncBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to connect Google Drive.',
+      });
+      return false;
+    }
+  }, []);
+
+  const runDriveSync = useCallback(async (silentIfEmpty = false) => {
+    if (!hasValidAccessToken()) {
+      setDriveConnected(false);
+      if (!silentIfEmpty) {
+        const ok = await handleConnectDrive();
+        if (!ok) return;
+      } else {
+        return;
+      }
+    }
+
+    setSyncing(true);
+    if (!silentIfEmpty) setSyncBanner(null);
+
+    try {
+      const res = await syncFromDrive();
+      const totalChanges = res.importedBooks + res.updatedBooks + res.newChapters;
+      if (totalChanges > 0) {
+        const parts = [];
+        if (res.importedBooks > 0)
+          parts.push(`${res.importedBooks} new book${res.importedBooks === 1 ? '' : 's'}`);
+        if (res.updatedBooks > 0)
+          parts.push(`${res.updatedBooks} updated`);
+        if (res.newChapters > 0)
+          parts.push(`${res.newChapters} new chapter${res.newChapters === 1 ? '' : 's'}`);
+        setSyncBanner({
+          kind: 'success',
+          text: `Drive sync complete: ${parts.join(' · ')}.`,
+        });
+      } else if (!silentIfEmpty) {
+        setSyncBanner({
+          kind: 'info',
+          text: 'Your library is already up to date with Google Drive.',
+        });
+      }
+    } catch (err: unknown) {
+      if (err instanceof DriveAuthNeededError) {
+        setDriveConnected(false);
+        if (!silentIfEmpty) {
+          setSyncBanner({ kind: 'error', text: err.message });
+        }
+      } else if (!silentIfEmpty) {
+        setSyncBanner({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Drive sync failed.',
+        });
+      }
+    } finally {
+      setSyncing(false);
+    }
+  }, [handleConnectDrive]);
 
   // Auth listener + top-level Firestore subscriptions
   useEffect(() => {
@@ -78,6 +181,9 @@ export default function App() {
       setAuthReady(true);
 
       if (!currentUser || !isAuthorizedEmail(currentUser.email, currentUser.emailVerified)) {
+        clearAccessToken();
+        setDriveConnected(false);
+        autoSyncedRef.current = false;
         setBooks([]);
         setBookmarks([]);
         setChapters([]);
@@ -85,6 +191,7 @@ export default function App() {
         return;
       }
 
+      setDriveConnected(hasValidAccessToken());
       setBooksLoading(true);
 
       const booksQ = query(collection(db, 'books'), where('ownerId', '==', currentUser.uid));
@@ -115,7 +222,9 @@ export default function App() {
             id: d.id,
             ...(d.data() as Omit<Bookmark, 'id'>),
           }));
-          list.sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+          list.sort((a, b) =>
+            (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)
+          );
           setBookmarks(list);
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'bookmarks')
@@ -147,6 +256,14 @@ export default function App() {
       unsubAuth();
     };
   }, []);
+
+  // Automatic background sync check on load once Drive is connected
+  useEffect(() => {
+    if (authorized && driveConnected && !autoSyncedRef.current) {
+      autoSyncedRef.current = true;
+      runDriveSync(true);
+    }
+  }, [authorized, driveConnected, runDriveSync]);
 
   // Subscribe to chapters of the currently selected book
   useEffect(() => {
@@ -202,7 +319,6 @@ export default function App() {
     [bookBookmarks, selectedChapterId]
   );
 
-  // Persist exact chapter progress & update reading stats
   const openChapter = async (book: Book, chapter: Chapter) => {
     setSelectedBookId(book.id);
     setSelectedChapterId(chapter.id);
@@ -228,7 +344,6 @@ export default function App() {
         updatedAt: now,
       });
 
-      // Update reading streak & stats
       const isNewDay = preferences.lastReadDate !== today;
       const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
       const nextStreak = !preferences.lastReadDate
@@ -264,7 +379,6 @@ export default function App() {
     }
   };
 
-  // Continue reading directly from hero button
   const handleContinueReading = (book: Book) => {
     setSelectedBookId(book.id);
     if (book.currentChapterId) {
@@ -275,7 +389,6 @@ export default function App() {
     }
   };
 
-  // If user clicked Continue Reading before chapters loaded, auto-select chapter once loaded
   useEffect(() => {
     if (view === 'reader' && selectedBook && chapters.length > 0 && !selectedChapter) {
       const target =
@@ -291,7 +404,10 @@ export default function App() {
   const handleUpdateBook = async (
     bookId: string,
     updates: Partial<
-      Pick<Book, 'title' | 'author' | 'synopsis' | 'contentType' | 'status' | 'tags' | 'coverDataUrl'>
+      Pick<
+        Book,
+        'title' | 'author' | 'synopsis' | 'contentType' | 'status' | 'tags' | 'coverDataUrl'
+      >
     >
   ) => {
     try {
@@ -354,6 +470,14 @@ export default function App() {
     }
   };
 
+  const handleOpenUploadModal = async (mode: 'new' | 'append') => {
+    if (!hasValidAccessToken()) {
+      const ok = await handleConnectDrive();
+      if (!ok) return;
+    }
+    setUploadModalMode(mode);
+  };
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#0e0e11] flex items-center justify-center">
@@ -370,7 +494,6 @@ export default function App() {
     return <AuthGate unauthorizedEmail={user.email} />;
   }
 
-  // Reader View takes over full screen cleanly
   if (view === 'reader' && selectedBook && selectedChapter) {
     return (
       <ChapterReader
@@ -384,15 +507,16 @@ export default function App() {
         onUpdatePreferences={handleUpdatePreferences}
         onSaveBookmark={handleSaveBookmark}
         onDeleteBookmark={handleDeleteBookmark}
+        onRequireDriveAuth={handleConnectDrive}
       />
     );
   }
 
   return (
     <div className="min-h-screen bg-[#0e0e11] text-[#ececf1] flex flex-col">
-      {/* Fenrir Realm–inspired Top Navigation Bar */}
+      {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-[#0e0e11]/90 backdrop-blur-md border-b border-[#20202c]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => {
@@ -410,10 +534,10 @@ export default function App() {
             </span>
           </button>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             {/* Compact Reading Stats Pill */}
             {(preferences.totalChaptersRead > 0 || preferences.readingStreakDays > 0) && (
-              <div className="hidden md:flex items-center gap-2.5 rounded-full bg-[#171720] border border-[#262635] px-3.5 py-1.5 text-xs text-[#b8b8c8]">
+              <div className="hidden lg:flex items-center gap-2.5 rounded-full bg-[#171720] border border-[#262635] px-3.5 py-1.5 text-xs text-[#b8b8c8]">
                 <span className="inline-flex items-center gap-1 text-amber-400 font-semibold">
                   <Flame className="w-3.5 h-3.5" />
                   {preferences.readingStreakDays || 1}d
@@ -423,10 +547,24 @@ export default function App() {
               </div>
             )}
 
+            {/* Sync from Google Drive Button */}
             <button
               type="button"
-              onClick={() => setUploadModalMode('new')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#7c5cff] hover:bg-[#6b48ff] px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-md shadow-[#7c5cff]/20 transition cursor-pointer"
+              onClick={() => runDriveSync(false)}
+              disabled={syncing}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#191924] hover:bg-[#232333] border border-[#2b2b3d] px-3.5 py-2 text-xs sm:text-sm font-medium text-[#d8d8e6] transition cursor-pointer disabled:opacity-60"
+              title="Scan your ReadMe Google Drive folder for new or updated books"
+            >
+              <RefreshCw className={`w-4 h-4 text-[#a78bfa] ${syncing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">
+                {syncing ? 'Syncing…' : 'Sync from Drive'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleOpenUploadModal('new')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#7c5cff] hover:bg-[#6b48ff] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-md shadow-[#7c5cff]/20 transition cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Upload</span>
@@ -458,6 +596,82 @@ export default function App() {
         </div>
       </header>
 
+      {/* Google Drive Connection Banner (shown when Drive token needs refresh/authorization) */}
+      {!driveConnected && (
+        <div className="bg-[#161622] border-b border-[#27273a]">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-[#c7c7da]">
+              <HardDrive className="w-4 h-4 text-[#a78bfa] shrink-0" />
+              <span>
+                Connect Google Drive to sync your <strong>ReadMe</strong> folder, upload new books,
+                and read Drive-stored chapters.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleConnectDrive}
+              className="gsi-material-button inline-flex items-center gap-2.5 rounded-lg border border-[#393950] bg-[#1e1e2b] hover:bg-[#282839] px-3.5 py-1.5 text-xs font-medium text-white shadow-sm transition cursor-pointer"
+            >
+              <svg
+                version="1.1"
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 48 48"
+                className="h-4 w-4 shrink-0"
+                aria-hidden="true"
+              >
+                <path
+                  fill="#EA4335"
+                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                />
+                <path
+                  fill="#4285F4"
+                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                />
+              </svg>
+              <span>Connect Google Drive</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Sync Result Toast Banner */}
+      {syncBanner && (
+        <div
+          role={syncBanner.kind === 'error' ? 'alert' : 'status'}
+          className={`border-b ${
+            syncBanner.kind === 'error'
+              ? 'bg-rose-500/10 border-rose-500/25 text-rose-200'
+              : syncBanner.kind === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+                : 'bg-[#1a1a26] border-[#2a2a3d] text-[#d0d0e2]'
+          }`}
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3 text-xs">
+            <span className="inline-flex items-center gap-2">
+              {syncBanner.kind === 'success' && (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              {syncBanner.text}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSyncBanner(null)}
+              className="p-1 opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className="flex-1">
         {view === 'book' && selectedBook ? (
@@ -471,7 +685,7 @@ export default function App() {
               setSelectedBookId(null);
             }}
             onOpenChapter={(ch) => openChapter(selectedBook, ch)}
-            onOpenAppend={() => setUploadModalMode('append')}
+            onOpenAppend={() => handleOpenUploadModal('append')}
             onUpdateBook={handleUpdateBook}
             onDeleteBookmark={handleDeleteBookmark}
             onDeletedBook={() => {
@@ -488,7 +702,7 @@ export default function App() {
               setView('book');
             }}
             onContinueReading={handleContinueReading}
-            onOpenUpload={() => setUploadModalMode('new')}
+            onOpenUpload={() => handleOpenUploadModal('new')}
           />
         )}
       </main>

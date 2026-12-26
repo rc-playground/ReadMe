@@ -12,7 +12,6 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
-  BookOpen,
   Compass,
   Library,
   LogOut,
@@ -541,9 +540,12 @@ export default function App() {
               onClick={navigateHome}
               className="flex items-center gap-2.5 cursor-pointer group shrink-0"
             >
-              <span className="w-9 h-9 rounded-lg bg-[var(--primary)] flex items-center justify-center text-[var(--primary-fg)] transition-transform duration-200 group-hover:scale-105">
-                <BookOpen className="w-5 h-5" />
-              </span>
+              <img
+                src="/art/emblem.jpg"
+                alt=""
+                aria-hidden="true"
+                className="w-9 h-9 rounded-lg object-cover border border-[var(--border)] transition-transform duration-200 group-hover:scale-105 group-hover:rotate-3"
+              />
               <span className="font-brand text-xl font-bold tracking-tight text-[var(--fg)]">
                 ReadMe
               </span>
@@ -731,6 +733,12 @@ export default function App() {
       <footer className="mt-16 border-t-2 border-[var(--primary)] bg-[var(--surface)]">
         <div className="max-w-[1536px] mx-auto px-5 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm">
           <div className="flex items-center gap-2.5">
+            <img
+              src="/art/emblem.jpg"
+              alt=""
+              aria-hidden="true"
+              className="w-6 h-6 rounded object-cover border border-[var(--border)]"
+            />
             <span className="font-brand text-base font-bold text-[var(--fg)]">ReadMe</span>
             <span className="text-xs text-[var(--fg-muted)]">Personal library</span>
           </div>

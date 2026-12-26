@@ -9,6 +9,7 @@ import { getAuth } from 'firebase-admin/auth';
 import {
   parseUploadedFiles,
   normalizeChapterTitle,
+  naturalSort,
   SUPPORTED_UPLOAD_EXTS,
 } from './server/parsers.js';
 import {
@@ -392,7 +393,20 @@ async function persistNewBookToDrive({
   }
 
   const bookId = makeId('book');
-  const preparedChapters = parsed.chapters.map((ch, idx) => ({
+  const seenTitles = new Set();
+  const seenHashes = new Set();
+  const uniqueParsedChapters = [];
+  for (const ch of parsed.chapters) {
+    const normTitle = normalizeChapterTitle(ch.title);
+    if ((ch.contentHash && seenHashes.has(ch.contentHash)) || (normTitle && seenTitles.has(normTitle))) {
+      continue;
+    }
+    if (ch.contentHash) seenHashes.add(ch.contentHash);
+    if (normTitle) seenTitles.add(normTitle);
+    uniqueParsedChapters.push(ch);
+  }
+
+  const preparedChapters = uniqueParsedChapters.map((ch, idx) => ({
     id: makeId('ch'),
     chapterNumber: idx + 1,
     ...ch,
@@ -504,30 +518,38 @@ async function appendChaptersToBook({
   sourceFiles = [],
   additionalSourceIds = [],
 }) {
-  const existingToc = await loadBookToc(driveToken, book);
+  const rawExistingToc = await loadBookToc(driveToken, book);
 
+  // Deduplicate existing TOC entries as well so only one version per title/contentHash ever remains
+  const existingToc = [];
   const existingHashes = new Set();
   const existingTitles = new Set();
   let maxChapterNumber = 0;
 
-  for (const ch of existingToc) {
+  for (const ch of rawExistingToc) {
+    const normTitle = normalizeChapterTitle(ch.title);
+    if ((ch.contentHash && existingHashes.has(ch.contentHash)) || (normTitle && existingTitles.has(normTitle))) {
+      continue;
+    }
     if (ch.contentHash) existingHashes.add(ch.contentHash);
-    if (ch.title) existingTitles.add(normalizeChapterTitle(ch.title));
+    if (normTitle) existingTitles.add(normTitle);
+    existingToc.push(ch);
     if (typeof ch.chapterNumber === 'number' && ch.chapterNumber > maxChapterNumber) {
       maxChapterNumber = ch.chapterNumber;
     }
   }
+  const existingDuplicatesRemoved = rawExistingToc.length - existingToc.length;
 
   const newChapters = [];
   let skippedCount = 0;
 
   for (const ch of parsed.chapters) {
     const normTitle = normalizeChapterTitle(ch.title);
-    if (existingHashes.has(ch.contentHash) || (normTitle && existingTitles.has(normTitle))) {
+    if ((ch.contentHash && existingHashes.has(ch.contentHash)) || (normTitle && existingTitles.has(normTitle))) {
       skippedCount++;
       continue;
     }
-    existingHashes.add(ch.contentHash);
+    if (ch.contentHash) existingHashes.add(ch.contentHash);
     if (normTitle) existingTitles.add(normTitle);
     newChapters.push(ch);
   }
@@ -589,9 +611,21 @@ async function appendChaptersToBook({
     addedAt: now,
   }));
 
+  let mergedToc = [...existingToc, ...newTocEntries];
+  // For image-based books (manga/webtoon), keep chapters naturally ordered by exact title
+  // so retried failed chapters slot cleanly into their proper reading order
+  const allImages = mergedToc.length > 0 && mergedToc.every((c) => c.chapterType === 'images');
+  if (allImages) {
+    mergedToc = [...mergedToc]
+      .sort((a, b) => naturalSort(a.title || '', b.title || ''))
+      .map((ch, idx) => ({
+        ...ch,
+        chapterNumber: idx + 1,
+      }));
+  }
+
   let tocFileId = book.driveTocFileId || '';
-  if (newTocEntries.length > 0 || !tocFileId) {
-    const mergedToc = [...existingToc, ...newTocEntries];
+  if (newTocEntries.length > 0 || existingDuplicatesRemoved > 0 || !tocFileId) {
     const tocFile = await upsertJsonFile(
       driveToken,
       seriesFolderId,
@@ -635,11 +669,11 @@ async function appendChaptersToBook({
     setCachedJson(`file:${searchIndexFileId}`, mergedIndex);
   }
 
-  const totalChapters = maxChapterNumber + preparedNew.length;
+  const totalChapters = mergedToc.length;
   const addedWords = preparedNew.reduce((sum, c) => sum + (c.wordCount || 0), 0);
 
   let metadataFileId = book.driveMetadataFileId || '';
-  if (preparedNew.length > 0) {
+  if (preparedNew.length > 0 || existingDuplicatesRemoved > 0) {
     const metaFile = await upsertJsonFile(
       driveToken,
       seriesFolderId,

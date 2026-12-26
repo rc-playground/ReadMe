@@ -257,10 +257,19 @@
    * - mode === 'cbz': scrapes chapters, packs into CBZ archive(s) (split if > 150 MB), downloads locally
    * - mode === 'pngs': scrapes chapters, converts every page to PNG, downloads into <series>/<chapter>/001.png
    */
+  function normalizeTitleKey(title) {
+    return String(title || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9. ]/g, ' ')
+      .replace(/(^|\s)0+(\d)/g, '$1$2')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   async function runScrapeJob({
     mode,
     parser,
-    chapters,
+    chapters: rawChapters,
     meta,
     options,
     signal,
@@ -268,6 +277,23 @@
     onChapterState,
     onLog,
   }) {
+    // Deduplicate selected chapters by exact normalized title (1-to-1)
+    const seenTitleKeys = new Set();
+    const chapters = [];
+    let dupesSkipped = 0;
+    for (const ch of rawChapters || []) {
+      const key = normalizeTitleKey(ch.title) || ch.url;
+      if (seenTitleKeys.has(key)) {
+        dupesSkipped++;
+        continue;
+      }
+      seenTitleKeys.add(key);
+      chapters.push(ch);
+    }
+    if (dupesSkipped > 0) {
+      onLog?.(`Skipped ${dupesSkipped} duplicate chapter(s) from selection.`, 'warn');
+    }
+
     const totalChapters = chapters.length;
     if (totalChapters === 0) {
       throw new Error('No chapters selected.');

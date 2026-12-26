@@ -26,7 +26,7 @@ export const SUPPORTED_UPLOAD_EXTS = new Set([
 
 const MAX_COVER_BYTES = 350 * 1024;
 // Chapters live in Google Drive (not limited by Firestore's 1 MiB doc cap)
-const MAX_DRIVE_CHAPTER_BYTES = 18 * 1024 * 1024;
+const MAX_DRIVE_CHAPTER_BYTES = 45 * 1024 * 1024;
 
 function sha256(input) {
   return crypto.createHash('sha256').update(input).digest('hex');
@@ -156,15 +156,29 @@ function estimateReadTime(wordCount, isImage = false, pageCount = 0) {
 function normalizeChapterTitle(title) {
   return String(title || '')
     .toLowerCase()
+    .replace(/(\d+)\.(\d+)/g, '$1.$2')
+    .replace(/[^a-z0-9. ]/g, ' ')
+    .replace(/(^|\s)0+(\d)/g, '$1$2')
     .replace(/\s+/g, ' ')
-    .replace(/[^a-z0-9 ]/g, '')
     .trim();
 }
 
 function makeContentHash(title, content) {
   const normTitle = normalizeChapterTitle(title);
-  const sample = String(content || '').replace(/\s+/g, ' ').trim().slice(0, 3000);
-  return sha256(`${normTitle}::${sample}`);
+  const normalizedContent = String(content || '').replace(/\s+/g, ' ').trim();
+  return sha256(`${normTitle}::${sha256(normalizedContent)}`);
+}
+
+function makeImageContentHash(pages) {
+  const hash = crypto.createHash('sha256');
+  hash.update(`images:${pages.length}:`);
+  for (const page of pages) {
+    hash.update(String(page.length));
+    hash.update(':');
+    hash.update(page);
+    hash.update('|');
+  }
+  return hash.digest('hex');
 }
 
 function extractTextFromHtml(html) {
@@ -521,7 +535,7 @@ async function parseZipOrCbzBuffer(buffer, originalName) {
           pages: currentPages,
           wordCount: 0,
           readTimeMinutes: estimateReadTime(0, true, currentPages.length),
-          contentHash: makeContentHash(chTitle, currentPages[0].slice(0, 500) + `:${currentPages.length}`),
+          contentHash: makeImageContentHash(currentPages),
         });
         partIndex++;
         currentPages = [];
@@ -729,7 +743,7 @@ export async function parseUploadedFiles(files) {
           pages,
           wordCount: 0,
           readTimeMinutes: estimateReadTime(0, true, pages.length),
-          contentHash: makeContentHash('Chapter 1', pages[0]?.slice(0, 500) || ''),
+          contentHash: makeImageContentHash(pages),
         },
       ],
     };
@@ -756,4 +770,4 @@ export async function parseUploadedFiles(files) {
   };
 }
 
-export { normalizeChapterTitle };
+export { normalizeChapterTitle, naturalSort };

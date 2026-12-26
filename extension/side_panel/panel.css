@@ -262,6 +262,15 @@ input:focus, select:focus {
   background: var(--danger-hover);
 }
 
+.btn-warn {
+  background: #b45309;
+  color: #fff;
+}
+
+.btn-warn:hover:not(:disabled) {
+  background: #d97706;
+}
+
 .btn-ghost {
   background: transparent;
   border-color: transparent;

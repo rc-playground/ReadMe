@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ReadMe Manga Scraper",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Scrape manga and manhwa chapters from WeebCentral and other sites, pack them into chapter-sorted archives or PNG folders, and upload directly to ReadMe.",
   "icons": {
     "16": "icons/icon-16.png",

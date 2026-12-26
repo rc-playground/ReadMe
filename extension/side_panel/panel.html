@@ -15,7 +15,7 @@
           <img src="../icons/icon-48.png" alt="ReadMe Scraper" class="brand-icon" />
           <div>
             <h1>ReadMe Manga Scraper</h1>
-            <span class="version-tag">v1.0.0</span>
+            <span class="version-tag">v1.1.0</span>
           </div>
         </div>
         <button id="btnScanTab" type="button" class="btn btn-secondary btn-sm" title="Scan the currently active browser tab">
@@ -100,6 +100,9 @@
         <button id="btnDownloadPngs" type="button" class="btn btn-secondary" disabled>
           Download PNGs
         </button>
+        <button id="btnRetryFailed" type="button" class="btn btn-warn hidden">
+          Retry Failed (0)
+        </button>
         <button id="btnStop" type="button" class="btn btn-danger hidden">
           Stop
         </button>
@@ -178,6 +181,7 @@
       <div class="bulk-buttons">
         <button id="btnSelectAll" type="button" class="btn btn-secondary btn-xs" disabled>Select All</button>
         <button id="btnUnselectAll" type="button" class="btn btn-secondary btn-xs" disabled>Unselect All</button>
+        <button id="btnSelectFailed" type="button" class="btn btn-secondary btn-xs" disabled>Select Failed (0)</button>
         <button id="btnReverseOrder" type="button" class="btn btn-secondary btn-xs" disabled>Reverse Order</button>
         <button id="btnCopyUrls" type="button" class="btn btn-secondary btn-xs" disabled>Copy URLs</button>
       </div>

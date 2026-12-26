@@ -24,6 +24,7 @@
     btnUploadReadMe: document.getElementById('btnUploadReadMe'),
     btnDownloadCbz: document.getElementById('btnDownloadCbz'),
     btnDownloadPngs: document.getElementById('btnDownloadPngs'),
+    btnRetryFailed: document.getElementById('btnRetryFailed'),
     btnStop: document.getElementById('btnStop'),
     progressFill: document.getElementById('progressFill'),
     progressLabel: document.getElementById('progressLabel'),
@@ -49,6 +50,7 @@
 
     btnSelectAll: document.getElementById('btnSelectAll'),
     btnUnselectAll: document.getElementById('btnUnselectAll'),
+    btnSelectFailed: document.getElementById('btnSelectFailed'),
     btnReverseOrder: document.getElementById('btnReverseOrder'),
     btnCopyUrls: document.getElementById('btnCopyUrls'),
     chapterList: document.getElementById('chapterList'),
@@ -60,6 +62,7 @@
   let currentSynopsis = '';
   let chapters = [];
   let isRunning = false;
+  let lastJobMode = 'upload';
   let activeAbortController = null;
   let readMeStatus = { connected: false, driveConnected: false };
 
@@ -412,8 +415,28 @@
     el.selectedCount.textContent = String(selected);
   }
 
+  function getFailedChapters() {
+    return chapters.filter((c) => c.status === 'error');
+  }
+
+  function selectOnlyFailedChapters() {
+    const failed = getFailedChapters();
+    if (failed.length === 0) return 0;
+    chapters.forEach((c) => {
+      c.included = c.status === 'error';
+    });
+    renderChapterList();
+    updateActionButtons();
+    const firstFailedRow = el.chapterList.querySelector('.chapter-row.is-error');
+    if (firstFailedRow) {
+      firstFailedRow.scrollIntoView({ block: 'nearest' });
+    }
+    return failed.length;
+  }
+
   function updateActionButtons() {
     const selectedCount = chapters.filter((c) => c.included).length;
+    const failedCount = getFailedChapters().length;
     const hasSelection = selectedCount > 0 && !isRunning;
 
     el.btnUploadReadMe.disabled = !hasSelection;
@@ -421,6 +444,13 @@
     el.btnDownloadPngs.disabled = !hasSelection;
     el.btnScanTab.disabled = isRunning;
     el.btnLoadUrl.disabled = isRunning;
+
+    el.btnSelectFailed.textContent = `Select Failed (${failedCount})`;
+    el.btnSelectFailed.disabled = failedCount === 0 || isRunning;
+
+    el.btnRetryFailed.textContent = `Retry Failed (${failedCount})`;
+    el.btnRetryFailed.disabled = failedCount === 0 || isRunning;
+    el.btnRetryFailed.classList.toggle('hidden', failedCount === 0 || isRunning);
 
     el.btnStop.classList.toggle('hidden', !isRunning);
   }
@@ -432,6 +462,7 @@
     if (isRunning) return;
     const selected = chapters.filter((c) => c.included);
     if (selected.length === 0) return;
+    lastJobMode = mode;
 
     if (mode === 'upload') {
       await checkReadMeConnection();
@@ -561,6 +592,14 @@
     updateActionButtons();
   });
 
+  el.btnSelectFailed.addEventListener('click', () => {
+    const count = selectOnlyFailedChapters();
+    if (count > 0) {
+      setProgress(0, `Selected ${count} failed chapter${count === 1 ? '' : 's'} — click Upload/Download or Retry Failed.`);
+      log(`Selected ${count} failed chapter(s) only.`, 'warn');
+    }
+  });
+
   el.btnReverseOrder.addEventListener('click', () => {
     chapters.reverse();
     rebuildRangeDropdowns();
@@ -580,6 +619,13 @@
   el.btnUploadReadMe.addEventListener('click', () => void startJob('upload'));
   el.btnDownloadCbz.addEventListener('click', () => void startJob('cbz'));
   el.btnDownloadPngs.addEventListener('click', () => void startJob('pngs'));
+  el.btnRetryFailed.addEventListener('click', () => {
+    const count = selectOnlyFailedChapters();
+    if (count > 0) {
+      log(`Retrying ${count} failed chapter(s) using mode "${lastJobMode}"...`, 'info');
+      void startJob(lastJobMode);
+    }
+  });
   el.btnStop.addEventListener('click', () => {
     activeAbortController?.abort();
   });

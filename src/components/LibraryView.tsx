@@ -17,11 +17,21 @@ import { BookCover } from './BookCover';
 
 export type SortKey = 'lastRead' | 'updated' | 'added' | 'title';
 export type LibraryLayoutMode = 'grid' | 'list';
+export type BrowseCategory = 'all' | 'novels' | 'manga';
+
+function isNovelType(t: ContentType): boolean {
+  return t === 'webnovel' || t === 'ebook';
+}
+
+function isMangaType(t: ContentType): boolean {
+  return t === 'manga' || t === 'webtoon';
+}
 
 interface LibraryViewProps {
   books: Book[];
   loading: boolean;
   mode: 'home' | 'browse';
+  browseCategory: BrowseCategory;
   statusFilter: 'all' | ReadingStatus;
   typeFilter: 'all' | ContentType;
   selectedTag: string | null;
@@ -29,6 +39,7 @@ interface LibraryViewProps {
   sortBy: SortKey;
   layoutMode: LibraryLayoutMode;
   filtersOpen: boolean;
+  onCategoryChange: (category: BrowseCategory) => void;
   onStatusChange: (status: 'all' | ReadingStatus) => void;
   onTypeChange: (type: 'all' | ContentType) => void;
   onTagChange: (tag: string | null) => void;
@@ -49,6 +60,7 @@ export function LibraryView({
   books,
   loading,
   mode,
+  browseCategory,
   statusFilter,
   typeFilter,
   selectedTag,
@@ -56,6 +68,7 @@ export function LibraryView({
   sortBy,
   layoutMode,
   filtersOpen,
+  onCategoryChange,
   onStatusChange,
   onTypeChange,
   onTagChange,
@@ -112,13 +125,12 @@ export function LibraryView({
       .map(([tag]) => tag);
   }, [books]);
 
-  // Filtered & sorted library
-  const filteredBooks = useMemo(() => {
+  // Books filtered by status/tag/search (before category tab) for accurate tab counts
+  const baseFilteredBooks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return books
       .filter((b) => {
         if (statusFilter !== 'all' && b.status !== statusFilter) return false;
-        if (typeFilter !== 'all' && b.contentType !== typeFilter) return false;
         if (selectedTag && !(b.tags || []).includes(selectedTag)) return false;
         if (q) {
           const hay = `${b.title} ${b.author} ${(b.tags || []).join(' ')}`.toLowerCase();
@@ -134,20 +146,41 @@ export function LibraryView({
         const bTime = b.lastReadAt || b.updatedAt || b.createdAt;
         return bTime.localeCompare(aTime);
       });
-  }, [books, statusFilter, typeFilter, selectedTag, searchQuery, sortBy]);
+  }, [books, statusFilter, selectedTag, searchQuery, sortBy]);
+
+  const novelBooks = useMemo(
+    () => baseFilteredBooks.filter((b) => isNovelType(b.contentType)),
+    [baseFilteredBooks]
+  );
+  const mangaBooks = useMemo(
+    () => baseFilteredBooks.filter((b) => isMangaType(b.contentType)),
+    [baseFilteredBooks]
+  );
+
+  // Filtered & sorted library respecting category + granular format
+  const filteredBooks = useMemo(() => {
+    return baseFilteredBooks.filter((b) => {
+      if (browseCategory === 'novels' && !isNovelType(b.contentType)) return false;
+      if (browseCategory === 'manga' && !isMangaType(b.contentType)) return false;
+      if (typeFilter !== 'all' && b.contentType !== typeFilter) return false;
+      return true;
+    });
+  }, [baseFilteredBooks, browseCategory, typeFilter]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [statusFilter, typeFilter, selectedTag, searchQuery, sortBy, mode]);
+  }, [browseCategory, statusFilter, typeFilter, selectedTag, searchQuery, sortBy, mode]);
 
   const visibleBooks = filteredBooks.slice(0, visibleCount);
   const hasActiveFilters =
+    browseCategory !== 'all' ||
     statusFilter !== 'all' ||
     typeFilter !== 'all' ||
     Boolean(selectedTag) ||
     Boolean(searchQuery.trim());
 
   const resetFilters = () => {
+    onCategoryChange('all');
     onStatusChange('all');
     onTypeChange('all');
     onTagChange(null);
@@ -487,6 +520,39 @@ export function LibraryView({
           </div>
         </div>
 
+        {/* Category Tabs: All / Novels / Manga & Manhwa */}
+        <div
+          role="tablist"
+          aria-label="Browse category"
+          className="flex items-center gap-1 border-b border-[var(--border)]"
+        >
+          {(
+            [
+              ['all', `All (${baseFilteredBooks.length})`],
+              ['novels', `Novels (${novelBooks.length})`],
+              ['manga', `Manga & Manhwa (${mangaBooks.length})`],
+            ] as const
+          ).map(([id, label]) => {
+            const active = browseCategory === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onCategoryChange(id)}
+                className={`px-4 py-2.5 text-sm font-medium border-b-2 transition cursor-pointer -mb-px tabular-nums ${
+                  active
+                    ? 'border-[var(--primary)] text-[var(--fg)]'
+                    : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Collapsible Fenrir Realm Filter Panel */}
         {filtersOpen && (
           <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-5">
@@ -539,7 +605,13 @@ export function LibraryView({
               <div className="space-y-2">
                 <span className="block text-xs font-medium text-[var(--fg-muted)]">Format</span>
                 <div className="flex flex-wrap gap-1.5">
-                  {(['all', 'webnovel', 'ebook', 'manga', 'webtoon'] as const).map((t) => {
+                  {(
+                    browseCategory === 'novels'
+                      ? (['all', 'webnovel', 'ebook'] as const)
+                      : browseCategory === 'manga'
+                        ? (['all', 'manga', 'webtoon'] as const)
+                        : (['all', 'webnovel', 'ebook', 'manga', 'webtoon'] as const)
+                  ).map((t) => {
                     const active = typeFilter === t;
                     return (
                       <button
@@ -631,160 +703,220 @@ export function LibraryView({
         )}
 
         {/* Results */}
-        {filteredBooks.length === 0 ? (
-          <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-12 text-center">
-            <p className="text-sm text-[var(--fg-muted)]">No books match your filters.</p>
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="mt-3 text-sm font-medium text-[var(--accent-link)] hover:underline cursor-pointer"
-            >
-              Reset filters
-            </button>
-          </div>
-        ) : layoutMode === 'list' ? (
-          /* Fenrir Realm /series 2-Column Rich List View */
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {visibleBooks.map((book) => {
-              const pct =
-                book.chapterCount > 0
-                  ? Math.min(100, Math.round((book.currentChapterNumber / book.chapterCount) * 100))
-                  : 0;
-              const isExceptionStatus =
-                book.status === 'completed' ||
-                book.status === 'on_hold' ||
-                book.status === 'dropped';
+        {(() => {
+          const renderBookList = (items: Book[]) =>
+            layoutMode === 'list' ? (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {items.map((book) => {
+                  const pct =
+                    book.chapterCount > 0
+                      ? Math.min(100, Math.round((book.currentChapterNumber / book.chapterCount) * 100))
+                      : 0;
+                  const isExceptionStatus =
+                    book.status === 'completed' ||
+                    book.status === 'on_hold' ||
+                    book.status === 'dropped';
 
-              return (
-                <button
-                  key={book.id}
-                  type="button"
-                  onClick={() => onSelectBook(book)}
-                  className="flex gap-4 p-3.5 rounded-lg bg-[var(--surface)] hover:bg-[var(--surface-elevated)] border border-[var(--border)] text-left transition cursor-pointer group"
-                >
-                  <div className="w-24 sm:w-28 aspect-[2/3] rounded-md overflow-hidden shrink-0 bg-[var(--surface-elevated)]">
-                    <BookCover
-                      title={book.title}
-                      author={book.author}
-                      coverDataUrl={book.coverDataUrl}
-                      contentType={book.contentType}
-                      className="group-hover:scale-105 transition-transform duration-500 ease-out"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="text-base font-semibold text-[var(--fg)] group-hover:text-[var(--primary)] transition line-clamp-2 leading-snug">
-                          {book.title}
-                        </h3>
-                        <ChevronRight className="w-4 h-4 text-[var(--fg-muted)] shrink-0 mt-1" />
+                  return (
+                    <button
+                      key={book.id}
+                      type="button"
+                      onClick={() => onSelectBook(book)}
+                      className="flex gap-4 p-3.5 rounded-lg bg-[var(--surface)] hover:bg-[var(--surface-elevated)] border border-[var(--border)] text-left transition cursor-pointer group"
+                    >
+                      <div className="w-24 sm:w-28 aspect-[2/3] rounded-md overflow-hidden shrink-0 bg-[var(--surface-elevated)]">
+                        <BookCover
+                          title={book.title}
+                          author={book.author}
+                          coverDataUrl={book.coverDataUrl}
+                          contentType={book.contentType}
+                          className="group-hover:scale-105 transition-transform duration-500 ease-out"
+                        />
                       </div>
-                      <p className="mt-0.5 text-xs text-[var(--fg-muted)] truncate">
-                        by {book.author}
-                      </p>
+                      <div className="flex-1 min-w-0 flex flex-col justify-between">
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="text-base font-semibold text-[var(--fg)] group-hover:text-[var(--primary)] transition line-clamp-2 leading-snug">
+                              {book.title}
+                            </h3>
+                            <ChevronRight className="w-4 h-4 text-[var(--fg-muted)] shrink-0 mt-1" />
+                          </div>
+                          <p className="mt-0.5 text-xs text-[var(--fg-muted)] truncate">
+                            by {book.author}
+                          </p>
 
-                      {book.synopsis && (
-                        <p className="mt-2 text-xs text-[var(--fg-secondary)] line-clamp-2 leading-relaxed">
-                          {book.synopsis}
-                        </p>
-                      )}
-                    </div>
+                          {book.synopsis && (
+                            <p className="mt-2 text-xs text-[var(--fg-secondary)] line-clamp-2 leading-relaxed">
+                              {book.synopsis}
+                            </p>
+                          )}
+                        </div>
 
-                    <div className="mt-3 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fg-muted)] tabular-nums">
-                        <span>{book.chapterCount} chapters</span>
-                        {pct > 0 && <span>{pct}% read</span>}
+                        <div className="mt-3 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fg-muted)] tabular-nums">
+                            <span>{book.chapterCount} chapters</span>
+                            {pct > 0 && <span>{pct}% read</span>}
+                            {isExceptionStatus && (
+                              <span className="rounded px-1.5 py-0.5 text-[11px] font-medium bg-[var(--surface-elevated)] text-[var(--fg-secondary)]">
+                                {STATUS_LABELS[book.status]}
+                              </span>
+                            )}
+                          </div>
+                          {book.tags?.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {book.tags.slice(0, 4).map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="rounded bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] text-[var(--fg-muted)]"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-5">
+                {items.map((book) => {
+                  const pct =
+                    book.chapterCount > 0
+                      ? Math.min(100, Math.round((book.currentChapterNumber / book.chapterCount) * 100))
+                      : 0;
+                  const isExceptionStatus =
+                    book.status === 'completed' ||
+                    book.status === 'on_hold' ||
+                    book.status === 'dropped';
+
+                  return (
+                    <button
+                      key={book.id}
+                      type="button"
+                      onClick={() => onSelectBook(book)}
+                      className="group text-left flex flex-col cursor-pointer"
+                    >
+                      <div className="relative w-full aspect-[2/3] rounded-lg overflow-hidden bg-[var(--surface)] border border-[var(--border)]">
+                        <BookCover
+                          title={book.title}
+                          author={book.author}
+                          coverDataUrl={book.coverDataUrl}
+                          contentType={book.contentType}
+                          className="group-hover:scale-105 transition-transform duration-500 ease-out"
+                        />
                         {isExceptionStatus && (
-                          <span className="rounded px-1.5 py-0.5 text-[11px] font-medium bg-[var(--surface-elevated)] text-[var(--fg-secondary)]">
+                          <span className="absolute top-2 left-2 rounded bg-zinc-950/85 px-2 py-0.5 text-[11px] font-medium text-zinc-100">
                             {STATUS_LABELS[book.status]}
                           </span>
                         )}
+                        {pct > 0 && (
+                          <div className="absolute inset-x-0 bottom-0 h-1 bg-zinc-950/70">
+                            <div
+                              className="h-full bg-[var(--primary)]"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        )}
                       </div>
-                      {book.tags?.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {book.tags.slice(0, 4).map((tag) => (
-                            <span
-                              key={tag}
-                              className="rounded bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] text-[var(--fg-muted)]"
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          /* Fenrir Realm 6-Column 2:3 Cover Grid */
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-5">
-            {visibleBooks.map((book) => {
-              const pct =
-                book.chapterCount > 0
-                  ? Math.min(100, Math.round((book.currentChapterNumber / book.chapterCount) * 100))
-                  : 0;
-              const isExceptionStatus =
-                book.status === 'completed' ||
-                book.status === 'on_hold' ||
-                book.status === 'dropped';
 
-              return (
+                      <h3 className="mt-2.5 text-sm font-semibold text-[var(--fg)] group-hover:text-[var(--primary)] transition line-clamp-2 leading-snug">
+                        {book.title}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-[var(--fg-muted)] truncate">
+                        by {book.author}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+
+          if (filteredBooks.length === 0) {
+            return (
+              <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-12 text-center">
+                <p className="text-sm text-[var(--fg-muted)]">No books match your filters.</p>
                 <button
-                  key={book.id}
                   type="button"
-                  onClick={() => onSelectBook(book)}
-                  className="group text-left flex flex-col cursor-pointer"
+                  onClick={resetFilters}
+                  className="mt-3 text-sm font-medium text-[var(--accent-link)] hover:underline cursor-pointer"
                 >
-                  <div className="relative w-full aspect-[2/3] rounded-lg overflow-hidden bg-[var(--surface)] border border-[var(--border)]">
-                    <BookCover
-                      title={book.title}
-                      author={book.author}
-                      coverDataUrl={book.coverDataUrl}
-                      contentType={book.contentType}
-                      className="group-hover:scale-105 transition-transform duration-500 ease-out"
-                    />
-                    {isExceptionStatus && (
-                      <span className="absolute top-2 left-2 rounded bg-zinc-950/85 px-2 py-0.5 text-[11px] font-medium text-zinc-100">
-                        {STATUS_LABELS[book.status]}
-                      </span>
-                    )}
-                    {pct > 0 && (
-                      <div className="absolute inset-x-0 bottom-0 h-1 bg-zinc-950/70">
-                        <div
-                          className="h-full bg-[var(--primary)]"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
+                  Reset filters
+                </button>
+              </div>
+            );
+          }
+
+          // When viewing All with no single-format override and both categories exist, split cleanly
+          const showSplitSections =
+            browseCategory === 'all' &&
+            typeFilter === 'all' &&
+            novelBooks.length > 0 &&
+            mangaBooks.length > 0;
+
+          if (showSplitSections) {
+            return (
+              <div className="space-y-10">
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <h3 className="text-base lg:text-lg font-semibold text-[var(--fg)]">
+                      Novels
+                    </h3>
+                    {novelBooks.length > 12 && (
+                      <button
+                        type="button"
+                        onClick={() => onCategoryChange('novels')}
+                        className="inline-flex items-center gap-1 text-sm font-medium text-[var(--accent-link)] hover:underline cursor-pointer"
+                      >
+                        View all ({novelBooks.length})
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
                     )}
                   </div>
+                  {renderBookList(novelBooks.slice(0, 12))}
+                </div>
 
-                  <h3 className="mt-2.5 text-sm font-semibold text-[var(--fg)] group-hover:text-[var(--primary)] transition line-clamp-2 leading-snug">
-                    {book.title}
-                  </h3>
-                  <p className="mt-0.5 text-xs text-[var(--fg-muted)] truncate">
-                    by {book.author}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        )}
+                <div className="space-y-4 pt-6 border-t border-[var(--border)]">
+                  <div className="flex items-center justify-between gap-4">
+                    <h3 className="text-base lg:text-lg font-semibold text-[var(--fg)]">
+                      Manga &amp; Manhwa
+                    </h3>
+                    {mangaBooks.length > 12 && (
+                      <button
+                        type="button"
+                        onClick={() => onCategoryChange('manga')}
+                        className="inline-flex items-center gap-1 text-sm font-medium text-[var(--accent-link)] hover:underline cursor-pointer"
+                      >
+                        View all ({mangaBooks.length})
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                  {renderBookList(mangaBooks.slice(0, 12))}
+                </div>
+              </div>
+            );
+          }
 
-        {/* Cap long lists with Show more */}
-        {visibleCount < filteredBooks.length && (
-          <div className="pt-2 flex justify-center">
-            <button
-              type="button"
-              onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
-              className="rounded-md border border-[var(--input-border)] bg-[var(--surface)] hover:bg-[var(--surface-elevated)] px-5 py-2 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
-            >
-              Show more ({filteredBooks.length - visibleCount} remaining)
-            </button>
-          </div>
-        )}
+          return (
+            <>
+              {renderBookList(visibleBooks)}
+              {visibleCount < filteredBooks.length && (
+                <div className="pt-2 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                    className="rounded-md border border-[var(--input-border)] bg-[var(--surface)] hover:bg-[var(--surface-elevated)] px-5 py-2 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
+                  >
+                    Show more ({filteredBooks.length - visibleCount} remaining)
+                  </button>
+                </div>
+              )}
+            </>
+          );
+        })()}
       </section>
     </div>
   );

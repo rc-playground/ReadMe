@@ -34,7 +34,12 @@ import { registerExtensionBridge } from './services/extensionBridge';
 import type { Book, Bookmark, Chapter, ContentType, ReaderPreferences, ReadingStatus } from './types';
 import { DEFAULT_PREFERENCES } from './types';
 import { AuthGate } from './components/AuthGate';
-import { LibraryView, type LibraryLayoutMode, type SortKey } from './components/LibraryView';
+import {
+  LibraryView,
+  type BrowseCategory,
+  type LibraryLayoutMode,
+  type SortKey,
+} from './components/LibraryView';
 import { BookDetailView, type BookDetailTab } from './components/BookDetailView';
 import { ChapterReader } from './components/ChapterReader';
 import { UploadModal } from './components/UploadModal';
@@ -98,6 +103,9 @@ function getInitialUrlParams() {
     statusParam === 'dropped'
       ? statusParam
       : 'all';
+  const catParam = params.get('cat');
+  const category: BrowseCategory =
+    catParam === 'novels' || catParam === 'manga' ? catParam : 'all';
   const typeParam = params.get('type');
   const type: 'all' | ContentType =
     typeParam === 'webnovel' ||
@@ -121,6 +129,7 @@ function getInitialUrlParams() {
     bookId: params.get('book') || null,
     chapterId: params.get('chapter') || null,
     tab,
+    category,
     status,
     type,
     tag: params.get('tag') || null,
@@ -162,6 +171,7 @@ export default function App() {
   const [selectedChapterId, setSelectedChapterId] = useState<string | null>(initial.chapterId);
   const [bookTab, setBookTab] = useState<BookDetailTab>(initial.tab);
 
+  const [browseCategory, setBrowseCategory] = useState<BrowseCategory>(initial.category);
   const [statusFilter, setStatusFilter] = useState<'all' | ReadingStatus>(initial.status);
   const [typeFilter, setTypeFilter] = useState<'all' | ContentType>(initial.type);
   const [selectedTag, setSelectedTag] = useState<string | null>(initial.tag);
@@ -352,6 +362,7 @@ export default function App() {
       params.set('tab', bookTab);
     }
     if (view === 'library' || view === 'browse') {
+      if (browseCategory !== 'all') params.set('cat', browseCategory);
       if (statusFilter !== 'all') params.set('status', statusFilter);
       if (typeFilter !== 'all') params.set('type', typeFilter);
       if (selectedTag) params.set('tag', selectedTag);
@@ -369,6 +380,7 @@ export default function App() {
     selectedBookId,
     selectedChapterId,
     bookTab,
+    browseCategory,
     statusFilter,
     typeFilter,
     selectedTag,
@@ -959,6 +971,7 @@ export default function App() {
             books={books}
             loading={booksLoading}
             mode={view === 'browse' ? 'browse' : 'home'}
+            browseCategory={browseCategory}
             statusFilter={statusFilter}
             typeFilter={typeFilter}
             selectedTag={selectedTag}
@@ -966,6 +979,15 @@ export default function App() {
             sortBy={sortBy}
             layoutMode={layoutMode}
             filtersOpen={filtersOpen}
+            onCategoryChange={(cat) => {
+              setBrowseCategory(cat);
+              if (
+                (cat === 'novels' && (typeFilter === 'manga' || typeFilter === 'webtoon')) ||
+                (cat === 'manga' && (typeFilter === 'webnovel' || typeFilter === 'ebook'))
+              ) {
+                setTypeFilter('all');
+              }
+            }}
             onStatusChange={setStatusFilter}
             onTypeChange={setTypeFilter}
             onTagChange={setSelectedTag}

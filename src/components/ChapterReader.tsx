@@ -89,11 +89,26 @@ export function ChapterReader({
   const [note, setNote] = useState(chapterBookmark?.note || '');
   const [savingBookmark, setSavingBookmark] = useState(false);
 
-  // Manga vs Webtoon display mode (Webtoon defaults to strip; Manga defaults to single page)
-  const [mangaMode, setMangaMode] = useState<'strip' | 'single'>(() =>
-    book.contentType === 'manga' ? 'single' : 'strip'
-  );
+  // Manga / Manhwa display mode (defaults to vertical strip for seamless scrolling)
+  const [mangaMode, setMangaMode] = useState<'strip' | 'single'>('strip');
   const [mangaPageIndex, setMangaPageIndex] = useState(0);
+
+  // Manga QoL preferences (with safe defaults for existing saved prefs)
+  const mangaWidth = preferences.mangaWidth ?? DEFAULT_PREFERENCES.mangaWidth ?? 840;
+  const mangaContinuousScroll =
+    preferences.mangaContinuousScroll ?? DEFAULT_PREFERENCES.mangaContinuousScroll ?? true;
+  const mangaPageGap = preferences.mangaPageGap ?? DEFAULT_PREFERENCES.mangaPageGap ?? 0;
+  const mangaBrightness = preferences.mangaBrightness ?? DEFAULT_PREFERENCES.mangaBrightness ?? 100;
+
+  // Continuous scroll & 3-chapter image preloading state
+  const [chapterPagesMap, setChapterPagesMap] = useState<Record<string, string[]>>({});
+  const [loadingExtraChapterIds, setLoadingExtraChapterIds] = useState<Record<string, boolean>>({});
+  const [streamChapterIds, setStreamChapterIds] = useState<string[]>([chapter.id]);
+  const streamChapterIdsRef = useRef<string[]>([chapter.id]);
+  const preloadedImageUrlsRef = useRef<Set<string>>(new Set());
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const chapterSectionRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const lastTrackedChapterIdRef = useRef<string>(chapter.id);
 
   // Text-to-Speech
   const [ttsPlaying, setTtsPlaying] = useState(false);
@@ -110,15 +125,74 @@ export function ChapterReader({
   const nextChapter =
     currentIdx >= 0 && currentIdx < chapters.length - 1 ? chapters[currentIdx + 1] : null;
 
-  // Fetch chapter content from Google Drive when Drive-backed, else use inline content
+  const preloadImageUrls = (urls: string[]) => {
+    if (typeof window === 'undefined') return;
+    for (const url of urls) {
+      if (!url || preloadedImageUrlsRef.current.has(url)) continue;
+      preloadedImageUrlsRef.current.add(url);
+      const img = new window.Image();
+      img.decoding = 'async';
+      img.src = url;
+    }
+  };
+
+  useEffect(() => {
+    streamChapterIdsRef.current = streamChapterIds;
+  }, [streamChapterIds]);
+
+  // Keep stream anchored cleanly when chapter changes manually vs via continuous scroll
+  useEffect(() => {
+    lastTrackedChapterIdRef.current = chapter.id;
+    const isInCurrentStream =
+      chapter.chapterType === 'images' &&
+      mangaMode === 'strip' &&
+      mangaContinuousScroll &&
+      streamChapterIdsRef.current.includes(chapter.id);
+
+    if (!isInCurrentStream) {
+      setStreamChapterIds([chapter.id]);
+      streamChapterIdsRef.current = [chapter.id];
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      setScrollProgress(0);
+      setChromeVisible(true);
+      setMangaPageIndex(0);
+    }
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      setTtsPlaying(false);
+    }
+  }, [chapter.id, chapter.chapterType, mangaMode, mangaContinuousScroll]);
+
+  // When turning continuous scroll off or switching to single page, collapse stream to active chapter
+  useEffect(() => {
+    if (!mangaContinuousScroll || mangaMode !== 'strip') {
+      setStreamChapterIds([chapter.id]);
+      streamChapterIdsRef.current = [chapter.id];
+    }
+  }, [mangaContinuousScroll, mangaMode, chapter.id]);
+
+  // Fetch active chapter content from Google Drive when Drive-backed, else use inline content
   useEffect(() => {
     let cancelled = false;
     setContentError(null);
     setNeedsDriveReconnect(false);
 
     if (!chapter.driveFileId) {
+      const inlinePages = chapter.pages || [];
       setLoadedContent(chapter.content || '');
-      setLoadedPages(chapter.pages || []);
+      setLoadedPages(inlinePages);
+      if (chapter.chapterType === 'images' && inlinePages.length > 0) {
+        setChapterPagesMap((prev) => ({ ...prev, [chapter.id]: inlinePages }));
+        preloadImageUrls(inlinePages);
+      }
+      setContentLoading(false);
+      return;
+    }
+
+    // If already cached in chapterPagesMap (from preloading / continuous scroll), render instantly
+    if (chapter.chapterType === 'images' && chapterPagesMap[chapter.id]?.length) {
+      setLoadedPages(chapterPagesMap[chapter.id]);
       setContentLoading(false);
       return;
     }
@@ -127,11 +201,17 @@ export function ChapterReader({
     fetchChapterContent(chapter)
       .then((data) => {
         if (cancelled) return;
+        const pages = data.pages || [];
         setLoadedContent(data.content || '');
-        setLoadedPages(data.pages || []);
+        setLoadedPages(pages);
+        if (chapter.chapterType === 'images' && pages.length > 0) {
+          setChapterPagesMap((prev) => ({ ...prev, [chapter.id]: pages }));
+          preloadImageUrls(pages);
+        }
         setContentLoading(false);
 
-        if (nextChapter?.driveFileId) {
+        // For text chapters, keep preloading next 1 chapter
+        if (chapter.chapterType !== 'images' && nextChapter?.driveFileId) {
           fetchChapterContent(nextChapter).catch(() => {});
         }
       })
@@ -154,9 +234,181 @@ export function ChapterReader({
     chapter.driveFileId,
     chapter.content,
     chapter.pages,
+    chapter.chapterType,
     nextChapter?.id,
     nextChapter?.driveFileId,
     reloadNonce,
+  ]);
+
+  // For Manga/Manhwa: preload ALL images for the active/tail chapter AND the next 3 chapters
+  const tailChapterId =
+    chapter.chapterType === 'images' && mangaMode === 'strip' && mangaContinuousScroll
+      ? streamChapterIds[streamChapterIds.length - 1] || chapter.id
+      : chapter.id;
+
+  const tailIdx = useMemo(
+    () => chapters.findIndex((c) => c.id === tailChapterId),
+    [chapters, tailChapterId]
+  );
+
+  useEffect(() => {
+    if (chapter.chapterType !== 'images' || tailIdx < 0) return;
+    let cancelled = false;
+
+    const upcoming = chapters
+      .slice(tailIdx + 1, tailIdx + 4)
+      .filter((c) => c.chapterType === 'images');
+
+    for (const target of upcoming) {
+      if (chapterPagesMap[target.id]?.length) {
+        preloadImageUrls(chapterPagesMap[target.id]);
+        continue;
+      }
+      if (!target.driveFileId) {
+        const inlinePages = target.pages || [];
+        if (inlinePages.length > 0) {
+          setChapterPagesMap((prev) => ({ ...prev, [target.id]: inlinePages }));
+          preloadImageUrls(inlinePages);
+        }
+        continue;
+      }
+
+      fetchChapterContent(target)
+        .then((data) => {
+          if (cancelled) return;
+          const pages = data.pages || [];
+          if (pages.length > 0) {
+            setChapterPagesMap((prev) =>
+              prev[target.id] ? prev : { ...prev, [target.id]: pages }
+            );
+            preloadImageUrls(pages);
+          }
+        })
+        .catch(() => {
+          // Silent background preload failure; will retry if user opens/reaches chapter
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [chapter.chapterType, tailIdx, chapters, chapterPagesMap]);
+
+  // Count how many of the next 3 image chapters are already preloaded
+  const preloadedAheadCount = useMemo(() => {
+    if (chapter.chapterType !== 'images' || currentIdx < 0) return 0;
+    const nextThree = chapters
+      .slice(currentIdx + 1, currentIdx + 4)
+      .filter((c) => c.chapterType === 'images');
+    return nextThree.filter(
+      (c) => Boolean(chapterPagesMap[c.id]?.length) || (!c.driveFileId && (c.pages?.length || 0) > 0)
+    ).length;
+  }, [chapter.chapterType, currentIdx, chapters, chapterPagesMap]);
+
+  // Continuous scroll: append the next chapter seamlessly when nearing the bottom
+  useEffect(() => {
+    if (
+      chapter.chapterType !== 'images' ||
+      mangaMode !== 'strip' ||
+      !mangaContinuousScroll ||
+      contentLoading
+    ) {
+      return;
+    }
+
+    const sentinel = sentinelRef.current;
+    if (!sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        const currentStream = streamChapterIdsRef.current;
+        const lastId = currentStream[currentStream.length - 1];
+        const lastIndex = chapters.findIndex((c) => c.id === lastId);
+        if (lastIndex < 0 || lastIndex >= chapters.length - 1) return;
+
+        const nextCh = chapters[lastIndex + 1];
+        if (!nextCh || nextCh.chapterType !== 'images') return;
+        if (currentStream.includes(nextCh.id)) return;
+
+        setStreamChapterIds((prev) => (prev.includes(nextCh.id) ? prev : [...prev, nextCh.id]));
+
+        if (!chapterPagesMap[nextCh.id]?.length && nextCh.driveFileId) {
+          setLoadingExtraChapterIds((prev) => ({ ...prev, [nextCh.id]: true }));
+          fetchChapterContent(nextCh)
+            .then((data) => {
+              const pages = data.pages || [];
+              setChapterPagesMap((prev) => ({ ...prev, [nextCh.id]: pages }));
+              preloadImageUrls(pages);
+            })
+            .catch(() => {})
+            .finally(() => {
+              setLoadingExtraChapterIds((prev) => {
+                const next = { ...prev };
+                delete next[nextCh.id];
+                return next;
+              });
+            });
+        }
+      },
+      { rootMargin: '1400px 0px' }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    chapter.chapterType,
+    mangaMode,
+    mangaContinuousScroll,
+    contentLoading,
+    chapters,
+    chapterPagesMap,
+    streamChapterIds.length,
+  ]);
+
+  // Track which chapter in the continuous scroll stream is currently visible and sync progress
+  useEffect(() => {
+    if (
+      chapter.chapterType !== 'images' ||
+      mangaMode !== 'strip' ||
+      !mangaContinuousScroll ||
+      streamChapterIds.length <= 1
+    ) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
+        if (visible.length === 0) return;
+
+        const visibleId = visible[0].target.getAttribute('data-chapter-id');
+        if (!visibleId || visibleId === lastTrackedChapterIdRef.current) return;
+
+        const found = chapters.find((c) => c.id === visibleId);
+        if (found) {
+          lastTrackedChapterIdRef.current = found.id;
+          onSelectChapter(found);
+        }
+      },
+      { rootMargin: '-25% 0px -55% 0px', threshold: [0, 0.1, 0.25] }
+    );
+
+    streamChapterIds.forEach((id) => {
+      const el = chapterSectionRefs.current.get(id);
+      if (el) observer.observe(el);
+    });
+
+    return () => observer.disconnect();
+  }, [
+    chapter.chapterType,
+    mangaMode,
+    mangaContinuousScroll,
+    streamChapterIds,
+    chapters,
+    onSelectChapter,
   ]);
 
   const paragraphs = useMemo(() => {
@@ -166,18 +418,6 @@ export function ChapterReader({
       .map((p) => p.trim())
       .filter(Boolean);
   }, [loadedContent, chapter.chapterType]);
-
-  // Reset scroll & stop TTS on chapter change
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-    setScrollProgress(0);
-    setChromeVisible(true);
-    setMangaPageIndex(0);
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      setTtsPlaying(false);
-    }
-  }, [chapter.id]);
 
   // Reading progress bar + auto-hide top bar on scroll down (Fenrir Realm behavior)
   useEffect(() => {
@@ -368,11 +608,17 @@ export function ChapterReader({
 
       {/* Main Centered Reading Column */}
       <main
-        className="mx-auto px-5 sm:px-8 lg:px-12 pt-24 pb-12"
+        className={`mx-auto pt-24 pb-12 ${
+          chapter.chapterType === 'images' && mangaWidth === 0
+            ? 'px-0 sm:px-4'
+            : 'px-5 sm:px-8 lg:px-12'
+        }`}
         style={{
           maxWidth:
             chapter.chapterType === 'images'
-              ? '920px'
+              ? mangaWidth === 0
+                ? '100%'
+                : `${mangaWidth}px`
               : preferences.maxWidth === 0
                 ? '100%'
                 : `${preferences.maxWidth}px`,
@@ -426,7 +672,7 @@ export function ChapterReader({
           </div>
         ) : chapter.chapterType === 'images' ? (
           <div className="space-y-6">
-            <div className="flex items-center justify-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2 px-4">
               <button
                 type="button"
                 onClick={() => setMangaMode('strip')}
@@ -445,19 +691,100 @@ export function ChapterReader({
               >
                 Single page
               </button>
+              {mangaMode === 'strip' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePreferences({ mangaContinuousScroll: !mangaContinuousScroll })
+                  }
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    mangaContinuousScroll ? 'bg-[#cf2925]/15 text-[#e4423b]' : subtlePillBg
+                  }`}
+                >
+                  Continuous scroll: {mangaContinuousScroll ? 'On' : 'Off'}
+                </button>
+              )}
             </div>
 
             {mangaMode === 'strip' ? (
-              <div className="flex flex-col items-center gap-1">
-                {loadedPages.map((src, idx) => (
-                  <img
-                    key={idx}
-                    src={src}
-                    alt={`Page ${idx + 1}`}
-                    className="w-full max-w-3xl rounded-sm"
-                    loading="lazy"
-                  />
-                ))}
+              <div className="flex flex-col items-center w-full">
+                {(mangaContinuousScroll ? streamChapterIds : [chapter.id]).map((cid, streamPos) => {
+                  const chObj = chapters.find((c) => c.id === cid) || chapter;
+                  const pages =
+                    cid === chapter.id
+                      ? chapterPagesMap[cid] || loadedPages
+                      : chapterPagesMap[cid] || chObj.pages || [];
+                  const isLoadingCh = Boolean(loadingExtraChapterIds[cid]);
+
+                  return (
+                    <section
+                      key={cid}
+                      data-chapter-id={cid}
+                      ref={(el) => {
+                        if (el) chapterSectionRefs.current.set(cid, el);
+                        else chapterSectionRefs.current.delete(cid);
+                      }}
+                      className="w-full flex flex-col items-center"
+                    >
+                      {streamPos > 0 && (
+                        <div
+                          className="w-full my-10 py-6 border-y text-center px-4"
+                          style={{ borderColor: theme.border }}
+                        >
+                          <p className="text-xs font-medium tabular-nums" style={{ color: theme.muted }}>
+                            Chapter {chObj.chapterNumber} of {chapters.length}
+                          </p>
+                          <h2 className="mt-1 text-lg sm:text-xl font-semibold tracking-tight">
+                            {chObj.title}
+                          </h2>
+                        </div>
+                      )}
+
+                      {isLoadingCh && pages.length === 0 ? (
+                        <div
+                          className="py-16 flex items-center justify-center gap-2 text-xs"
+                          style={{ color: theme.muted }}
+                        >
+                          <Loader2 className="w-4 h-4 animate-spin text-[#cf2925]" />
+                          <span>Loading Chapter {chObj.chapterNumber}…</span>
+                        </div>
+                      ) : (
+                        <div
+                          className="w-full flex flex-col items-center"
+                          style={{
+                            gap: `${mangaPageGap}px`,
+                            filter:
+                              mangaBrightness < 100
+                                ? `brightness(${mangaBrightness}%)`
+                                : undefined,
+                          }}
+                        >
+                          {pages.map((src, idx) => (
+                            <img
+                              key={`${cid}-${idx}`}
+                              src={src}
+                              alt={`Chapter ${chObj.chapterNumber}, Page ${idx + 1}`}
+                              className="w-full block select-none"
+                              loading="eager"
+                              decoding="async"
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+
+                {mangaContinuousScroll && tailIdx >= 0 && tailIdx < chapters.length - 1 && (
+                  <div
+                    ref={sentinelRef}
+                    className="w-full py-10 flex items-center justify-center text-xs"
+                    style={{ color: theme.muted }}
+                  >
+                    <Loader2 className="w-4 h-4 animate-spin mr-2 text-[#cf2925]" />
+                    <span>Loading next chapter…</span>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="flex flex-col items-center space-y-4">
@@ -465,10 +792,20 @@ export function ChapterReader({
                   <img
                     src={loadedPages[mangaPageIndex]}
                     alt={`Page ${mangaPageIndex + 1}`}
-                    className="w-full max-w-3xl rounded-md cursor-pointer"
-                    onClick={() =>
-                      setMangaPageIndex((i) => Math.min(loadedPages.length - 1, i + 1))
-                    }
+                    className="w-full rounded-md cursor-pointer select-none"
+                    style={{
+                      filter:
+                        mangaBrightness < 100 ? `brightness(${mangaBrightness}%)` : undefined,
+                    }}
+                    loading="eager"
+                    decoding="async"
+                    onClick={() => {
+                      if (mangaPageIndex < loadedPages.length - 1) {
+                        setMangaPageIndex((i) => i + 1);
+                      } else if (nextChapter) {
+                        onSelectChapter(nextChapter);
+                      }
+                    }}
                   />
                 )}
                 <div className="flex items-center gap-4 text-xs tabular-nums">
@@ -485,13 +822,19 @@ export function ChapterReader({
                   </span>
                   <button
                     type="button"
-                    disabled={mangaPageIndex >= loadedPages.length - 1}
-                    onClick={() =>
-                      setMangaPageIndex((i) => Math.min(loadedPages.length - 1, i + 1))
-                    }
+                    disabled={mangaPageIndex >= loadedPages.length - 1 && !nextChapter}
+                    onClick={() => {
+                      if (mangaPageIndex < loadedPages.length - 1) {
+                        setMangaPageIndex((i) => i + 1);
+                      } else if (nextChapter) {
+                        onSelectChapter(nextChapter);
+                      }
+                    }}
                     className={`rounded-md px-3 py-1.5 disabled:opacity-40 cursor-pointer ${subtlePillBg}`}
                   >
-                    Next page
+                    {mangaPageIndex >= loadedPages.length - 1 && nextChapter
+                      ? 'Next chapter'
+                      : 'Next page'}
                   </button>
                 </div>
               </div>
@@ -519,36 +862,45 @@ export function ChapterReader({
         )}
 
         {/* Post-Chapter Navigation Footer */}
-        <nav
-          aria-label="Chapter navigation"
-          className="mt-16 pt-8 border-t flex items-center justify-between gap-3"
-          style={{ borderColor: theme.border }}
-        >
-          <button
-            type="button"
-            disabled={!prevChapter}
-            onClick={() => prevChapter && onSelectChapter(prevChapter)}
-            className={`inline-flex items-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium border transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${hoverSurface}`}
-            style={{ borderColor: theme.border }}
-          >
-            <ChevronLeft className="w-4 h-4" />
-            <span>Previous chapter</span>
-          </button>
+        {!(
+          chapter.chapterType === 'images' &&
+          mangaMode === 'strip' &&
+          mangaContinuousScroll &&
+          tailIdx < chapters.length - 1
+        ) && (
+          <>
+            <nav
+              aria-label="Chapter navigation"
+              className="mt-16 pt-8 border-t flex items-center justify-between gap-3 px-4"
+              style={{ borderColor: theme.border }}
+            >
+              <button
+                type="button"
+                disabled={!prevChapter}
+                onClick={() => prevChapter && onSelectChapter(prevChapter)}
+                className={`inline-flex items-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium border transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${hoverSurface}`}
+                style={{ borderColor: theme.border }}
+              >
+                <ChevronLeft className="w-4 h-4" />
+                <span>Previous chapter</span>
+              </button>
 
-          <button
-            type="button"
-            disabled={!nextChapter}
-            onClick={() => nextChapter && onSelectChapter(nextChapter)}
-            className="inline-flex items-center gap-2 rounded-md px-5 py-2.5 text-sm font-semibold bg-[#cf2925] hover:bg-[#b6221e] text-[#fff1f2] transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-          >
-            <span>Next chapter</span>
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </nav>
+              <button
+                type="button"
+                disabled={!nextChapter}
+                onClick={() => nextChapter && onSelectChapter(nextChapter)}
+                className="inline-flex items-center gap-2 rounded-md px-5 py-2.5 text-sm font-semibold bg-[#cf2925] hover:bg-[#b6221e] text-[#fff1f2] transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+              >
+                <span>Next chapter</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </nav>
 
-        <p className="mt-4 text-center text-xs" style={{ color: theme.muted }}>
-          Use ← and → arrow keys to navigate between chapters
-        </p>
+            <p className="mt-4 text-center text-xs" style={{ color: theme.muted }}>
+              Use ← and → arrow keys to navigate between chapters
+            </p>
+          </>
+        )}
       </main>
 
       {/* Fenrir Realm Floating AA Settings Popover (anchored above dock) */}
@@ -600,269 +952,473 @@ export function ChapterReader({
             })}
           </div>
 
-          {/* Font Family Select (body font in dropdown) */}
-          <div className="flex items-center justify-between gap-3">
-            <label htmlFor="reader-font-select" className="text-xs font-medium" style={{ color: theme.muted }}>
-              Font
-            </label>
-            <select
-              id="reader-font-select"
-              value={preferences.fontFamily}
-              onChange={(e) =>
-                onUpdatePreferences({ fontFamily: e.target.value as ReaderFontFamily })
-              }
-              className="rounded-md border px-2.5 py-1.5 text-xs font-reader-sans cursor-pointer focus:outline-none"
-              style={{
-                backgroundColor: theme.bg,
-                borderColor: theme.border,
-                color: theme.text,
-              }}
-            >
-              <option value="sans">Inter</option>
-              <option value="literata">Literata</option>
-              <option value="serif">Source Serif 4</option>
-              <option value="mono">JetBrains Mono</option>
-            </select>
-          </div>
-
-          {/* Fenrir Realm Stepper Controls */}
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            {/* Font size */}
-            <div className="space-y-1.5">
-              <span style={{ color: theme.muted }}>Font size</span>
-              <div
-                className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
-                style={{ borderColor: theme.border, backgroundColor: theme.bg }}
-              >
-                <button
-                  type="button"
-                  aria-label="Decrease font size"
-                  onClick={() =>
-                    onUpdatePreferences({
-                      fontSize: clampStep(preferences.fontSize, -1, 14, 28),
-                    })
-                  }
-                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-medium">{preferences.fontSize}px</span>
-                <button
-                  type="button"
-                  aria-label="Increase font size"
-                  onClick={() =>
-                    onUpdatePreferences({
-                      fontSize: clampStep(preferences.fontSize, 1, 14, 28),
-                    })
-                  }
-                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Line height */}
-            <div className="space-y-1.5">
-              <span style={{ color: theme.muted }}>Line height</span>
-              <div
-                className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
-                style={{ borderColor: theme.border, backgroundColor: theme.bg }}
-              >
-                <button
-                  type="button"
-                  aria-label="Decrease line height"
-                  onClick={() =>
-                    onUpdatePreferences({
-                      lineHeight: clampStep(preferences.lineHeight, -0.05, 1.4, 2.2, 2),
-                    })
-                  }
-                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-medium">{preferences.lineHeight.toFixed(2)}</span>
-                <button
-                  type="button"
-                  aria-label="Increase line height"
-                  onClick={() =>
-                    onUpdatePreferences({
-                      lineHeight: clampStep(preferences.lineHeight, 0.05, 1.4, 2.2, 2),
-                    })
-                  }
-                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Paragraph spacing */}
-            <div className="space-y-1.5 col-span-2">
-              <span style={{ color: theme.muted }}>Paragraph gap</span>
-              <div
-                className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
-                style={{ borderColor: theme.border, backgroundColor: theme.bg }}
-              >
-                <button
-                  type="button"
-                  aria-label="Decrease paragraph gap"
-                  onClick={() =>
-                    onUpdatePreferences({
-                      paragraphSpacing: clampStep(preferences.paragraphSpacing, -0.1, 0.8, 2.2, 2),
-                    })
-                  }
-                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-medium">{preferences.paragraphSpacing.toFixed(1)}em</span>
-                <button
-                  type="button"
-                  aria-label="Increase paragraph gap"
-                  onClick={() =>
-                    onUpdatePreferences({
-                      paragraphSpacing: clampStep(preferences.paragraphSpacing, 0.1, 0.8, 2.2, 2),
-                    })
-                  }
-                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Novel Text Width Presets + Custom Slider (text chapters only) */}
-          {chapter.chapterType === 'text' && (
-            <div className="space-y-2.5 text-xs">
-              <div className="flex items-center justify-between">
-                <span style={{ color: theme.muted }}>Text width</span>
-                <span className="font-medium tabular-nums">
-                  {preferences.maxWidth === 0 ? 'Full' : `${preferences.maxWidth}px`}
-                </span>
+          {chapter.chapterType === 'images' ? (
+            /* Manga / Manhwa Reader QoL Settings */
+            <div className="space-y-4 text-xs">
+              {/* Reading mode */}
+              <div className="space-y-1.5">
+                <span style={{ color: theme.muted }}>Reading mode</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      ['strip', 'Vertical strip'],
+                      ['single', 'Single page'],
+                    ] as const
+                  ).map(([val, label]) => {
+                    const active = mangaMode === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setMangaMode(val)}
+                        className={`py-1.5 rounded-md border font-medium transition cursor-pointer ${
+                          active ? 'bg-[#cf2925] text-[#fff1f2] border-[#cf2925]' : hoverSurface
+                        }`}
+                        style={active ? undefined : { borderColor: theme.border }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="grid grid-cols-4 gap-1.5">
-                {(
-                  [
-                    ['Narrow', 760],
-                    ['Medium', 960],
-                    ['Wide', 1200],
-                    ['Full', 0],
-                  ] as const
-                ).map(([label, width]) => {
-                  const active = preferences.maxWidth === width;
-                  return (
+              {/* Continuous scroll toggle + preload status */}
+              {mangaMode === 'strip' && (
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="block font-medium">Continuous chapters</span>
+                    <span className="text-[11px]" style={{ color: theme.muted }}>
+                      {preloadedAheadCount > 0
+                        ? `Next ${preloadedAheadCount} ${preloadedAheadCount === 1 ? 'chapter' : 'chapters'} preloaded`
+                        : 'Scroll straight into the next chapter'}
+                    </span>
+                  </div>
+                  <div
+                    className="inline-flex rounded-md border p-0.5 shrink-0"
+                    style={{ borderColor: theme.border }}
+                  >
                     <button
-                      key={label}
                       type="button"
-                      onClick={() => onUpdatePreferences({ maxWidth: width })}
-                      className={`py-1.5 rounded-md border text-xs font-medium transition cursor-pointer ${
-                        active ? 'bg-[#cf2925] text-[#fff1f2] border-[#cf2925]' : hoverSurface
+                      onClick={() => onUpdatePreferences({ mangaContinuousScroll: true })}
+                      className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                        mangaContinuousScroll ? 'bg-[#cf2925] text-[#fff1f2]' : ''
                       }`}
-                      style={active ? undefined : { borderColor: theme.border }}
                     >
-                      {label}
+                      On
                     </button>
-                  );
-                })}
+                    <button
+                      type="button"
+                      onClick={() => onUpdatePreferences({ mangaContinuousScroll: false })}
+                      className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                        !mangaContinuousScroll ? 'bg-[#cf2925] text-[#fff1f2]' : ''
+                      }`}
+                    >
+                      Off
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Image width presets + custom slider */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span style={{ color: theme.muted }}>Image width</span>
+                  <span className="font-medium tabular-nums">
+                    {mangaWidth === 0 ? 'Full' : `${mangaWidth}px`}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      ['Compact', 680],
+                      ['Standard', 840],
+                      ['Wide', 1120],
+                      ['Full', 0],
+                    ] as const
+                  ).map(([label, width]) => {
+                    const active = mangaWidth === width;
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => onUpdatePreferences({ mangaWidth: width })}
+                        className={`py-1.5 rounded-md border font-medium transition cursor-pointer ${
+                          active ? 'bg-[#cf2925] text-[#fff1f2] border-[#cf2925]' : hoverSurface
+                        }`}
+                        style={active ? undefined : { borderColor: theme.border }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease image width"
+                    onClick={() => {
+                      const current = mangaWidth === 0 ? 1600 : mangaWidth;
+                      onUpdatePreferences({
+                        mangaWidth: clampStep(current, -40, 480, 1600),
+                      });
+                    }}
+                    className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}
+                    style={{ borderColor: theme.border }}
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="range"
+                    min={480}
+                    max={1600}
+                    step={40}
+                    aria-label="Custom image width"
+                    value={mangaWidth === 0 ? 1600 : Math.min(1600, Math.max(480, mangaWidth))}
+                    onChange={(e) => onUpdatePreferences({ mangaWidth: Number(e.target.value) })}
+                    className="flex-1 cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase image width"
+                    onClick={() => {
+                      const current = mangaWidth === 0 ? 1600 : mangaWidth;
+                      onUpdatePreferences({
+                        mangaWidth: clampStep(current, 40, 480, 1600),
+                      });
+                    }}
+                    className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}
+                    style={{ borderColor: theme.border }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  aria-label="Decrease text width"
-                  onClick={() => {
-                    const current = preferences.maxWidth === 0 ? 1600 : preferences.maxWidth;
-                    onUpdatePreferences({
-                      maxWidth: clampStep(current, -40, 560, 1600),
-                    });
-                  }}
-                  className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}
-                  style={{ borderColor: theme.border }}
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <input
-                  type="range"
-                  min={560}
-                  max={1600}
-                  step={40}
-                  aria-label="Custom text width"
-                  value={preferences.maxWidth === 0 ? 1600 : Math.min(1600, Math.max(560, preferences.maxWidth))}
-                  onChange={(e) => onUpdatePreferences({ maxWidth: Number(e.target.value) })}
-                  className="flex-1 cursor-pointer"
-                />
-                <button
-                  type="button"
-                  aria-label="Increase text width"
-                  onClick={() => {
-                    const current = preferences.maxWidth === 0 ? 1600 : preferences.maxWidth;
-                    onUpdatePreferences({
-                      maxWidth: clampStep(current, 40, 560, 1600),
-                    });
-                  }}
-                  className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}
-                  style={{ borderColor: theme.border }}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
+              {/* Page gap (strip mode) + Brightness */}
+              <div className="grid grid-cols-2 gap-3">
+                {mangaMode === 'strip' && (
+                  <div className="space-y-1.5">
+                    <span style={{ color: theme.muted }}>Page gap</span>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          [0, 'None'],
+                          [8, 'Tight'],
+                          [20, 'Wide'],
+                        ] as const
+                      ).map(([gap, label]) => {
+                        const active = mangaPageGap === gap;
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => onUpdatePreferences({ mangaPageGap: gap })}
+                            className={`py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                              active
+                                ? 'bg-[#cf2925] text-[#fff1f2] border-[#cf2925]'
+                                : hoverSurface
+                            }`}
+                            style={active ? undefined : { borderColor: theme.border }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className={`space-y-1.5 ${mangaMode !== 'strip' ? 'col-span-2' : ''}`}>
+                  <span style={{ color: theme.muted }}>Brightness</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([100, 85, 70] as const).map((level) => {
+                      const active = mangaBrightness === level;
+                      return (
+                        <button
+                          key={level}
+                          type="button"
+                          onClick={() => onUpdatePreferences({ mangaBrightness: level })}
+                          className={`py-1 rounded-md border text-[11px] font-medium tabular-nums transition cursor-pointer ${
+                            active
+                              ? 'bg-[#cf2925] text-[#fff1f2] border-[#cf2925]'
+                              : hoverSurface
+                          }`}
+                          style={active ? undefined : { borderColor: theme.border }}
+                        >
+                          {level}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
+          ) : (
+            <>
+              {/* Font Family Select (body font in dropdown) */}
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="reader-font-select" className="text-xs font-medium" style={{ color: theme.muted }}>
+                  Font
+                </label>
+                <select
+                  id="reader-font-select"
+                  value={preferences.fontFamily}
+                  onChange={(e) =>
+                    onUpdatePreferences({ fontFamily: e.target.value as ReaderFontFamily })
+                  }
+                  className="rounded-md border px-2.5 py-1.5 text-xs font-reader-sans cursor-pointer focus:outline-none"
+                  style={{
+                    backgroundColor: theme.bg,
+                    borderColor: theme.border,
+                    color: theme.text,
+                  }}
+                >
+                  <option value="sans">Inter</option>
+                  <option value="literata">Literata</option>
+                  <option value="serif">Source Serif 4</option>
+                  <option value="mono">JetBrains Mono</option>
+                </select>
+              </div>
+
+              {/* Fenrir Realm Stepper Controls */}
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                {/* Font size */}
+                <div className="space-y-1.5">
+                  <span style={{ color: theme.muted }}>Font size</span>
+                  <div
+                    className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
+                    style={{ borderColor: theme.border, backgroundColor: theme.bg }}
+                  >
+                    <button
+                      type="button"
+                      aria-label="Decrease font size"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          fontSize: clampStep(preferences.fontSize, -1, 14, 28),
+                        })
+                      }
+                      className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-medium">{preferences.fontSize}px</span>
+                    <button
+                      type="button"
+                      aria-label="Increase font size"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          fontSize: clampStep(preferences.fontSize, 1, 14, 28),
+                        })
+                      }
+                      className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Line height */}
+                <div className="space-y-1.5">
+                  <span style={{ color: theme.muted }}>Line height</span>
+                  <div
+                    className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
+                    style={{ borderColor: theme.border, backgroundColor: theme.bg }}
+                  >
+                    <button
+                      type="button"
+                      aria-label="Decrease line height"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          lineHeight: clampStep(preferences.lineHeight, -0.05, 1.4, 2.2, 2),
+                        })
+                      }
+                      className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-medium">{preferences.lineHeight.toFixed(2)}</span>
+                    <button
+                      type="button"
+                      aria-label="Increase line height"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          lineHeight: clampStep(preferences.lineHeight, 0.05, 1.4, 2.2, 2),
+                        })
+                      }
+                      className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Paragraph spacing */}
+                <div className="space-y-1.5 col-span-2">
+                  <span style={{ color: theme.muted }}>Paragraph gap</span>
+                  <div
+                    className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
+                    style={{ borderColor: theme.border, backgroundColor: theme.bg }}
+                  >
+                    <button
+                      type="button"
+                      aria-label="Decrease paragraph gap"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          paragraphSpacing: clampStep(preferences.paragraphSpacing, -0.1, 0.8, 2.2, 2),
+                        })
+                      }
+                      className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-medium">{preferences.paragraphSpacing.toFixed(1)}em</span>
+                    <button
+                      type="button"
+                      aria-label="Increase paragraph gap"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          paragraphSpacing: clampStep(preferences.paragraphSpacing, 0.1, 0.8, 2.2, 2),
+                        })
+                      }
+                      className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Novel Text Width Presets + Custom Slider */}
+              <div className="space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span style={{ color: theme.muted }}>Text width</span>
+                  <span className="font-medium tabular-nums">
+                    {preferences.maxWidth === 0 ? 'Full' : `${preferences.maxWidth}px`}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      ['Narrow', 760],
+                      ['Medium', 960],
+                      ['Wide', 1200],
+                      ['Full', 0],
+                    ] as const
+                  ).map(([label, width]) => {
+                    const active = preferences.maxWidth === width;
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => onUpdatePreferences({ maxWidth: width })}
+                        className={`py-1.5 rounded-md border text-xs font-medium transition cursor-pointer ${
+                          active ? 'bg-[#cf2925] text-[#fff1f2] border-[#cf2925]' : hoverSurface
+                        }`}
+                        style={active ? undefined : { borderColor: theme.border }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease text width"
+                    onClick={() => {
+                      const current = preferences.maxWidth === 0 ? 1600 : preferences.maxWidth;
+                      onUpdatePreferences({
+                        maxWidth: clampStep(current, -40, 560, 1600),
+                      });
+                    }}
+                    className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}
+                    style={{ borderColor: theme.border }}
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="range"
+                    min={560}
+                    max={1600}
+                    step={40}
+                    aria-label="Custom text width"
+                    value={preferences.maxWidth === 0 ? 1600 : Math.min(1600, Math.max(560, preferences.maxWidth))}
+                    onChange={(e) => onUpdatePreferences({ maxWidth: Number(e.target.value) })}
+                    className="flex-1 cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase text width"
+                    onClick={() => {
+                      const current = preferences.maxWidth === 0 ? 1600 : preferences.maxWidth;
+                      onUpdatePreferences({
+                        maxWidth: clampStep(current, 40, 560, 1600),
+                      });
+                    }}
+                    className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}
+                    style={{ borderColor: theme.border }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Alignment + Audio speed */}
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <div className="inline-flex rounded-md border p-0.5" style={{ borderColor: theme.border }}>
+                  <button
+                    type="button"
+                    onClick={() => onUpdatePreferences({ textAlign: 'left' })}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                      preferences.textAlign === 'left' ? 'bg-[#cf2925] text-[#fff1f2]' : ''
+                    }`}
+                  >
+                    <AlignLeft className="w-3.5 h-3.5" />
+                    Left
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdatePreferences({ textAlign: 'justify' })}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                      preferences.textAlign === 'justify' ? 'bg-[#cf2925] text-[#fff1f2]' : ''
+                    }`}
+                  >
+                    <AlignJustify className="w-3.5 h-3.5" />
+                    Justify
+                  </button>
+                </div>
+
+                <div
+                  className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs tabular-nums"
+                  style={{ borderColor: theme.border }}
+                >
+                  <span style={{ color: theme.muted }}>TTS</span>
+                  <button
+                    type="button"
+                    aria-label="Decrease audio speed"
+                    onClick={() => setTtsRate((r) => clampStep(r, -0.1, 0.7, 2.0, 1))}
+                    className={`p-0.5 rounded cursor-pointer ${hoverSurface}`}
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <span>{ttsRate.toFixed(1)}x</span>
+                  <button
+                    type="button"
+                    aria-label="Increase audio speed"
+                    onClick={() => setTtsRate((r) => clampStep(r, 0.1, 0.7, 2.0, 1))}
+                    className={`p-0.5 rounded cursor-pointer ${hoverSurface}`}
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            </>
           )}
-
-          {/* Alignment + Audio speed */}
-          <div className="flex items-center justify-between gap-3 pt-1">
-            <div className="inline-flex rounded-md border p-0.5" style={{ borderColor: theme.border }}>
-              <button
-                type="button"
-                onClick={() => onUpdatePreferences({ textAlign: 'left' })}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
-                  preferences.textAlign === 'left' ? 'bg-[#cf2925] text-[#fff1f2]' : ''
-                }`}
-              >
-                <AlignLeft className="w-3.5 h-3.5" />
-                Left
-              </button>
-              <button
-                type="button"
-                onClick={() => onUpdatePreferences({ textAlign: 'justify' })}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
-                  preferences.textAlign === 'justify' ? 'bg-[#cf2925] text-[#fff1f2]' : ''
-                }`}
-              >
-                <AlignJustify className="w-3.5 h-3.5" />
-                Justify
-              </button>
-            </div>
-
-            {chapter.chapterType === 'text' && (
-              <div
-                className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs tabular-nums"
-                style={{ borderColor: theme.border }}
-              >
-                <span style={{ color: theme.muted }}>TTS</span>
-                <button
-                  type="button"
-                  aria-label="Decrease audio speed"
-                  onClick={() => setTtsRate((r) => clampStep(r, -0.1, 0.7, 2.0, 1))}
-                  className={`p-0.5 rounded cursor-pointer ${hoverSurface}`}
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <span>{ttsRate.toFixed(1)}x</span>
-                <button
-                  type="button"
-                  aria-label="Increase audio speed"
-                  onClick={() => setTtsRate((r) => clampStep(r, 0.1, 0.7, 2.0, 1))}
-                  className={`p-0.5 rounded cursor-pointer ${hoverSurface}`}
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              </div>
-            )}
-          </div>
 
           <button
             type="button"
@@ -875,6 +1431,10 @@ export function ChapterReader({
                 paragraphSpacing: DEFAULT_PREFERENCES.paragraphSpacing,
                 maxWidth: DEFAULT_PREFERENCES.maxWidth,
                 textAlign: DEFAULT_PREFERENCES.textAlign,
+                mangaWidth: DEFAULT_PREFERENCES.mangaWidth,
+                mangaContinuousScroll: DEFAULT_PREFERENCES.mangaContinuousScroll,
+                mangaPageGap: DEFAULT_PREFERENCES.mangaPageGap,
+                mangaBrightness: DEFAULT_PREFERENCES.mangaBrightness,
               })
             }
             className={`w-full inline-flex items-center justify-center gap-2 rounded-md border py-2 text-xs font-medium transition cursor-pointer ${hoverSurface}`}

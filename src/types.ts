@@ -70,6 +70,10 @@ export interface ReaderPreferences {
   paragraphSpacing: number;
   maxWidth: number;
   textAlign: 'left' | 'justify';
+  mangaWidth?: number;
+  mangaContinuousScroll?: boolean;
+  mangaPageGap?: number;
+  mangaBrightness?: number;
   totalChaptersRead: number;
   totalWordsRead: number;
   readingStreakDays: number;
@@ -118,6 +122,10 @@ export const DEFAULT_PREFERENCES: Omit<ReaderPreferences, 'ownerId' | 'updatedAt
   paragraphSpacing: 1.25,
   maxWidth: 1040,
   textAlign: 'left',
+  mangaWidth: 840,
+  mangaContinuousScroll: true,
+  mangaPageGap: 0,
+  mangaBrightness: 100,
   totalChaptersRead: 0,
   totalWordsRead: 0,
   readingStreakDays: 0,

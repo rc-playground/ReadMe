@@ -1,17 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  query,
-  setDoc,
-  updateDoc,
-  where,
-  type Unsubscribe,
-} from 'firebase/firestore';
-import {
   CheckCircle2,
   Compass,
   HardDrive,
@@ -27,16 +16,19 @@ import {
 } from 'lucide-react';
 import {
   auth,
-  db,
-  handleFirestoreError,
   isAuthorizedEmail,
-  OperationType,
   signOutUser,
 } from './firebase';
 import {
   connectGoogleDriveInteractive,
+  deleteBookmarkApi,
   DriveAuthNeededError,
+  fetchBookChapters,
+  fetchLibrary,
+  saveBookmarkApi,
+  savePreferencesApi,
   syncFromDrive,
+  updateBookMeta,
 } from './api';
 import {
   clearAccessToken,
@@ -120,7 +112,7 @@ export default function App() {
   });
 
   const [books, setBooks] = useState<Book[]>([]);
-  const [booksLoading, setBooksLoading] = useState(true);
+  const [booksLoading, setBooksLoading] = useState(false);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [preferences, setPreferences] = useState<ReaderPreferences>({
     ...DEFAULT_PREFERENCES,
@@ -147,9 +139,10 @@ export default function App() {
       Boolean(initial.tag)
   );
 
-  // Chapters for currently selected book
+  // Chapters for currently selected book (loaded once per book from Drive toc.json)
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [chaptersLoading, setChaptersLoading] = useState(false);
+  const chaptersCacheRef = useRef<Map<string, Chapter[]>>(new Map());
 
   // Upload modal state
   const [uploadModalMode, setUploadModalMode] = useState<'new' | 'append' | null>(null);
@@ -160,12 +153,45 @@ export default function App() {
     initGoogleAuth();
   }, []);
 
+  const loadLibraryFromDrive = useCallback(async () => {
+    if (!hasValidAccessToken()) {
+      setDriveConnected(false);
+      setBooksLoading(false);
+      return;
+    }
+    setBooksLoading(true);
+    try {
+      const data = await fetchLibrary();
+      setBooks(data.books || []);
+      setBookmarks(data.bookmarks || []);
+      if (data.preferences) {
+        setPreferences({
+          ...DEFAULT_PREFERENCES,
+          ...data.preferences,
+        });
+      }
+    } catch (err: unknown) {
+      if (err instanceof DriveAuthNeededError) {
+        setDriveConnected(false);
+      } else {
+        setSyncBanner({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Failed to load library.',
+        });
+      }
+    } finally {
+      setBooksLoading(false);
+    }
+  }, []);
+
   const handleConnectDrive = useCallback(async (): Promise<boolean> => {
     try {
       const ok = await connectGoogleDriveInteractive();
-      setDriveConnected(ok || hasValidAccessToken());
-      if (ok || hasValidAccessToken()) {
+      const valid = ok || hasValidAccessToken();
+      setDriveConnected(valid);
+      if (valid) {
         setSyncBanner({ kind: 'success', text: 'Google Drive connected.' });
+        await loadLibraryFromDrive();
         return true;
       }
       return false;
@@ -176,7 +202,7 @@ export default function App() {
       });
       return false;
     }
-  }, []);
+  }, [loadLibraryFromDrive]);
 
   const runDriveSync = useCallback(
     async (silentIfEmpty = false) => {
@@ -195,6 +221,10 @@ export default function App() {
 
       try {
         const res = await syncFromDrive();
+        if (Array.isArray(res.books)) {
+          setBooks(res.books);
+          chaptersCacheRef.current.clear();
+        }
         const totalChanges =
           res.importedBooks +
           res.updatedBooks +
@@ -295,23 +325,9 @@ export default function App() {
     layoutMode,
   ]);
 
-  // Auth listener + top-level Firestore subscriptions
+  // Auth listener (Firebase Auth only — 0 Firestore reads!)
   useEffect(() => {
-    let unsubBooks: Unsubscribe | null = null;
-    let unsubBookmarks: Unsubscribe | null = null;
-    let unsubPrefs: Unsubscribe | null = null;
-
-    const cleanupListeners = () => {
-      unsubBooks?.();
-      unsubBookmarks?.();
-      unsubPrefs?.();
-      unsubBooks = null;
-      unsubBookmarks = null;
-      unsubPrefs = null;
-    };
-
     const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
-      cleanupListeners();
       setUser(currentUser);
       setAuthReady(true);
 
@@ -319,6 +335,7 @@ export default function App() {
         clearAccessToken();
         setDriveConnected(false);
         autoSyncedRef.current = false;
+        chaptersCacheRef.current.clear();
         setBooks([]);
         setBookmarks([]);
         setChapters([]);
@@ -326,69 +343,15 @@ export default function App() {
         return;
       }
 
-      setDriveConnected(hasValidAccessToken());
-      setBooksLoading(true);
-
-      const booksQ = query(collection(db, 'books'), where('ownerId', '==', currentUser.uid));
-      unsubBooks = onSnapshot(
-        booksQ,
-        (snap) => {
-          const list: Book[] = snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<Book, 'id'>),
-          }));
-          setBooks(list);
-          setBooksLoading(false);
-        },
-        (err) => {
-          setBooksLoading(false);
-          handleFirestoreError(err, OperationType.LIST, 'books');
-        }
-      );
-
-      const bookmarksQ = query(
-        collection(db, 'bookmarks'),
-        where('ownerId', '==', currentUser.uid)
-      );
-      unsubBookmarks = onSnapshot(
-        bookmarksQ,
-        (snap) => {
-          const list: Bookmark[] = snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<Bookmark, 'id'>),
-          }));
-          list.sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
-          setBookmarks(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'bookmarks')
-      );
-
-      const prefRef = doc(db, 'preferences', currentUser.uid);
-      unsubPrefs = onSnapshot(
-        prefRef,
-        (snap) => {
-          if (snap.exists()) {
-            setPreferences({
-              ...DEFAULT_PREFERENCES,
-              ...(snap.data() as ReaderPreferences),
-            });
-          } else {
-            setPreferences({
-              ...DEFAULT_PREFERENCES,
-              ownerId: currentUser.uid,
-              updatedAt: new Date().toISOString(),
-            });
-          }
-        },
-        (err) => handleFirestoreError(err, OperationType.GET, `preferences/${currentUser.uid}`)
-      );
+      const validDrive = hasValidAccessToken();
+      setDriveConnected(validDrive);
+      if (validDrive) {
+        loadLibraryFromDrive();
+      }
     });
 
-    return () => {
-      cleanupListeners();
-      unsubAuth();
-    };
-  }, []);
+    return () => unsubAuth();
+  }, [loadLibraryFromDrive]);
 
   // Automatic background sync check on load once Drive is connected
   useEffect(() => {
@@ -398,39 +361,42 @@ export default function App() {
     }
   }, [authorized, driveConnected, runDriveSync]);
 
-  // Subscribe to chapters of the currently selected book
+  // Load TOC for the currently selected book from Drive (cached in memory per book)
   useEffect(() => {
-    if (!user || !authorized || !selectedBookId) {
+    if (!user || !authorized || !selectedBookId || !driveConnected) {
       setChapters([]);
       return;
     }
 
-    setChaptersLoading(true);
-    const chapQ = query(
-      collection(db, 'chapters'),
-      where('ownerId', '==', user.uid),
-      where('bookId', '==', selectedBookId)
-    );
+    const cached = chaptersCacheRef.current.get(selectedBookId);
+    if (cached) {
+      setChapters(cached);
+      setChaptersLoading(false);
+      return;
+    }
 
-    const unsub = onSnapshot(
-      chapQ,
-      (snap) => {
-        const list: Chapter[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Chapter, 'id'>),
-        }));
+    let cancelled = false;
+    setChaptersLoading(true);
+    fetchBookChapters(selectedBookId)
+      .then((list) => {
+        if (cancelled) return;
         list.sort((a, b) => a.chapterNumber - b.chapterNumber);
+        chaptersCacheRef.current.set(selectedBookId, list);
         setChapters(list);
         setChaptersLoading(false);
-      },
-      (err) => {
+      })
+      .catch((err) => {
+        if (cancelled) return;
         setChaptersLoading(false);
-        handleFirestoreError(err, OperationType.LIST, 'chapters');
-      }
-    );
+        if (err instanceof DriveAuthNeededError) {
+          setDriveConnected(false);
+        }
+      });
 
-    return () => unsub();
-  }, [user, authorized, selectedBookId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [user, authorized, selectedBookId, driveConnected]);
 
   const selectedBook = useMemo(
     () => books.find((b) => b.id === selectedBookId) || null,
@@ -452,7 +418,7 @@ export default function App() {
     [bookBookmarks, selectedChapterId]
   );
 
-  // Persist exact chapter progress & update reading stats
+  // Persist exact chapter progress & update reading stats in Google Drive library.json
   const openChapter = async (book: Book, chapter: Chapter) => {
     setSelectedBookId(book.id);
     setSelectedChapterId(chapter.id);
@@ -462,21 +428,26 @@ export default function App() {
     const now = new Date().toISOString();
     const today = now.slice(0, 10);
 
-    try {
-      const nextStatus =
-        book.status === 'plan_to_read'
-          ? 'reading'
-          : chapter.chapterNumber >= book.chapterCount && book.chapterCount > 0
-            ? 'completed'
-            : book.status;
+    const nextStatus: ReadingStatus =
+      book.status === 'plan_to_read'
+        ? 'reading'
+        : chapter.chapterNumber >= book.chapterCount && book.chapterCount > 0
+          ? 'completed'
+          : book.status;
 
-      await updateDoc(doc(db, 'books', book.id), {
-        currentChapterNumber: chapter.chapterNumber,
-        currentChapterId: chapter.id,
-        lastReadAt: now,
-        status: nextStatus,
-        updatedAt: now,
-      });
+    const bookUpdates = {
+      currentChapterNumber: chapter.chapterNumber,
+      currentChapterId: chapter.id,
+      lastReadAt: now,
+      status: nextStatus,
+      updatedAt: now,
+    };
+
+    // Optimistic state update
+    setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, ...bookUpdates } : b)));
+
+    try {
+      await updateBookMeta(book.id, bookUpdates);
 
       const isNewDay = preferences.lastReadDate !== today;
       const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
@@ -490,26 +461,24 @@ export default function App() {
 
       const isDifferentChapter = book.currentChapterId !== chapter.id;
       if (isDifferentChapter || isNewDay) {
-        await setDoc(
-          doc(db, 'preferences', user.uid),
-          {
-            ...DEFAULT_PREFERENCES,
-            ...preferences,
-            ownerId: user.uid,
-            totalChaptersRead:
-              (preferences.totalChaptersRead || 0) + (isDifferentChapter ? 1 : 0),
-            totalWordsRead:
-              (preferences.totalWordsRead || 0) +
-              (isDifferentChapter ? chapter.wordCount || 0 : 0),
-            readingStreakDays: nextStreak,
-            lastReadDate: today,
-            updatedAt: now,
-          },
-          { merge: true }
-        );
+        const nextPrefs: ReaderPreferences = {
+          ...DEFAULT_PREFERENCES,
+          ...preferences,
+          ownerId: user.uid,
+          totalChaptersRead:
+            (preferences.totalChaptersRead || 0) + (isDifferentChapter ? 1 : 0),
+          totalWordsRead:
+            (preferences.totalWordsRead || 0) +
+            (isDifferentChapter ? chapter.wordCount || 0 : 0),
+          readingStreakDays: nextStreak,
+          lastReadDate: today,
+          updatedAt: now,
+        };
+        setPreferences(nextPrefs);
+        await savePreferencesApi(nextPrefs);
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `books/${book.id}`);
+      if (err instanceof DriveAuthNeededError) setDriveConnected(false);
     }
   };
 
@@ -542,13 +511,12 @@ export default function App() {
       Pick<Book, 'title' | 'author' | 'synopsis' | 'contentType' | 'status' | 'tags' | 'coverDataUrl'>
     >
   ) => {
+    const now = new Date().toISOString();
+    setBooks((prev) => prev.map((b) => (b.id === bookId ? { ...b, ...updates, updatedAt: now } : b)));
     try {
-      await updateDoc(doc(db, 'books', bookId), {
-        ...updates,
-        updatedAt: new Date().toISOString(),
-      });
+      await updateBookMeta(bookId, updates);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `books/${bookId}`);
+      if (err instanceof DriveAuthNeededError) setDriveConnected(false);
     }
   };
 
@@ -563,42 +531,39 @@ export default function App() {
     };
     setPreferences(next);
     try {
-      await setDoc(doc(db, 'preferences', user.uid), next, { merge: true });
+      await savePreferencesApi(next);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `preferences/${user.uid}`);
+      if (err instanceof DriveAuthNeededError) setDriveConnected(false);
     }
   };
 
   const handleSaveBookmark = async (data: { excerpt: string; note: string }) => {
     if (!user || !selectedBook || !selectedChapter) return;
-    const now = new Date().toISOString();
     const bmId = activeChapterBookmark?.id || `${selectedBook.id}_${selectedChapter.id}`;
     try {
-      await setDoc(
-        doc(db, 'bookmarks', bmId),
-        {
-          ownerId: user.uid,
-          bookId: selectedBook.id,
-          chapterId: selectedChapter.id,
-          chapterNumber: selectedChapter.chapterNumber,
-          chapterTitle: selectedChapter.title,
-          excerpt: data.excerpt.slice(0, 1000),
-          note: data.note.slice(0, 4000),
-          createdAt: activeChapterBookmark?.createdAt || now,
-          updatedAt: now,
-        },
-        { merge: true }
-      );
+      const saved = await saveBookmarkApi(bmId, {
+        bookId: selectedBook.id,
+        chapterId: selectedChapter.id,
+        chapterNumber: selectedChapter.chapterNumber,
+        chapterTitle: selectedChapter.title,
+        excerpt: data.excerpt.slice(0, 1000),
+        note: data.note.slice(0, 4000),
+      });
+      setBookmarks((prev) => {
+        const filtered = prev.filter((b) => b.id !== saved.id);
+        return [saved, ...filtered];
+      });
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `bookmarks/${bmId}`);
+      if (err instanceof DriveAuthNeededError) setDriveConnected(false);
     }
   };
 
   const handleDeleteBookmark = async (bookmarkId: string) => {
+    setBookmarks((prev) => prev.filter((b) => b.id !== bookmarkId));
     try {
-      await deleteDoc(doc(db, 'bookmarks', bookmarkId));
+      await deleteBookmarkApi(bookmarkId);
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `bookmarks/${bookmarkId}`);
+      if (err instanceof DriveAuthNeededError) setDriveConnected(false);
     }
   };
 
@@ -913,6 +878,10 @@ export default function App() {
             onUpdateBook={handleUpdateBook}
             onDeleteBookmark={handleDeleteBookmark}
             onDeletedBook={() => {
+              const removedId = selectedBook.id;
+              chaptersCacheRef.current.delete(removedId);
+              setBooks((prev) => prev.filter((b) => b.id !== removedId));
+              setBookmarks((prev) => prev.filter((bm) => bm.bookId !== removedId));
               setView('library');
               setSelectedBookId(null);
             }}
@@ -994,10 +963,29 @@ export default function App() {
           existingBook={uploadModalMode === 'append' ? selectedBook : null}
           onClose={() => setUploadModalMode(null)}
           onImported={(created) => {
+            chaptersCacheRef.current.delete(created.id);
+            setBooks((prev) => {
+              const exists = prev.some((b) => b.id === created.id);
+              return exists
+                ? prev.map((b) => (b.id === created.id ? created : b))
+                : [created, ...prev];
+            });
             setUploadModalMode(null);
             setSelectedBookId(created.id);
             setBookTab('chapters');
             setView('book');
+          }}
+          onAppended={async () => {
+            if (selectedBook) {
+              chaptersCacheRef.current.delete(selectedBook.id);
+              const freshChapters = await fetchBookChapters(selectedBook.id).catch(() => null);
+              if (freshChapters) {
+                freshChapters.sort((a, b) => a.chapterNumber - b.chapterNumber);
+                chaptersCacheRef.current.set(selectedBook.id, freshChapters);
+                setChapters(freshChapters);
+              }
+            }
+            await loadLibraryFromDrive();
           }}
         />
       )}

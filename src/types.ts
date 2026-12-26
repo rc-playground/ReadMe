@@ -22,6 +22,7 @@ export interface Book {
   totalWords: number;
   driveFolderId?: string;
   driveCategory?: 'Novels' | 'Manga' | 'Webtoon' | '';
+  driveTocFileId?: string;
   driveSearchIndexFileId?: string;
   driveMetadataFileId?: string;
   processedSourceIds?: string[];

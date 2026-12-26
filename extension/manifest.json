@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "ReadMe Manga Scraper",
-  "version": "1.1.0",
-  "description": "Scrape manga and manhwa chapters from WeebCentral and other sites, pack them into chapter-sorted archives or PNG folders, and upload directly to ReadMe.",
+  "name": "ReadMe Web Scraper",
+  "version": "1.2.0",
+  "description": "Scrape manga/manhwa (CBZ/PNG) and web novels/text (EPUB) from WeebCentral, novel sites, and other web pages, and upload directly to ReadMe.",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "Open ReadMe Manga Scraper",
+    "default_title": "Open ReadMe Web Scraper",
     "default_icon": {
       "16": "icons/icon-16.png",
       "48": "icons/icon-48.png",

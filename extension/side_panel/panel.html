@@ -14,8 +14,8 @@
         <div class="brand">
           <img src="../icons/icon-48.png" alt="ReadMe Scraper" class="brand-icon" />
           <div>
-            <h1>ReadMe Manga Scraper</h1>
-            <span class="version-tag">v1.1.0</span>
+            <h1>ReadMe Web Scraper</h1>
+            <span class="version-tag">v1.2.0</span>
           </div>
         </div>
         <button id="btnScanTab" type="button" class="btn btn-secondary btn-sm" title="Scan the currently active browser tab">
@@ -42,7 +42,7 @@
           <div class="field-row">
             <label for="inputUrl">Starting URL</label>
             <div class="input-with-btn">
-              <input id="inputUrl" type="url" placeholder="https://weebcentral.com/series/..." />
+              <input id="inputUrl" type="url" placeholder="https://weebcentral.com/series/... or novel URL" />
               <button id="btnLoadUrl" type="button" class="btn btn-secondary btn-xs">Load</button>
             </div>
           </div>
@@ -62,8 +62,10 @@
               <label for="selectType">Format</label>
               <select id="selectType">
                 <option value="auto">Auto-detect</option>
-                <option value="manga">Manga</option>
-                <option value="webtoon">Webtoon / Manhwa</option>
+                <option value="manga">Manga (Images)</option>
+                <option value="webtoon">Webtoon / Manhwa (Images)</option>
+                <option value="webnovel">Web Novel (Text → EPUB)</option>
+                <option value="ebook">Ebook (Text → EPUB)</option>
               </select>
             </div>
             <div class="sub-field">
@@ -94,6 +96,9 @@
         <button id="btnUploadReadMe" type="button" class="btn btn-primary" disabled>
           Upload to ReadMe
         </button>
+        <button id="btnDownloadEpub" type="button" class="btn btn-secondary hidden" disabled>
+          Pack EPUB
+        </button>
         <button id="btnDownloadCbz" type="button" class="btn btn-secondary" disabled>
           Download CBZ
         </button>
@@ -112,14 +117,14 @@
         <div class="progress-track">
           <div id="progressFill" class="progress-fill" style="width: 0%"></div>
         </div>
-        <div id="progressLabel" class="progress-label">Ready — navigate to a manga/manhwa page and click Scan Current Tab.</div>
+        <div id="progressLabel" class="progress-label">Ready — navigate to a manga or web novel page and click Scan Current Tab.</div>
       </div>
 
       <div class="toggle-row">
         <button id="btnToggleAdvanced" type="button" class="btn btn-ghost btn-xs">
           Advanced Options ▾
         </button>
-        <label class="inline-check">
+        <label id="convertPngWrap" class="inline-check">
           <input id="chkConvertPng" type="checkbox" />
           <span>Convert pages to PNG</span>
         </label>
@@ -136,6 +141,14 @@
             <label for="inputBatchMb">Max upload batch (MB)</label>
             <input id="inputBatchMb" type="number" min="4" max="24" step="1" value="14" />
           </div>
+          <div class="adv-field">
+            <label for="inputLanguage">Language (EPUB)</label>
+            <input id="inputLanguage" type="text" value="en" placeholder="en" />
+          </div>
+          <div class="adv-field">
+            <label for="inputTags">Tags (comma-separated)</label>
+            <input id="inputTags" type="text" placeholder="Action, Fantasy" />
+          </div>
           <div class="adv-field full-span">
             <label for="selectTargetBook">Target ReadMe Book</label>
             <select id="selectTargetBook">
@@ -145,10 +158,6 @@
           <div class="adv-field full-span">
             <label for="inputReadMeUrl">ReadMe App URL</label>
             <input id="inputReadMeUrl" type="url" value="https://readme-hub-681349806412.us-east1.run.app/" />
-          </div>
-          <div class="adv-field full-span">
-            <label for="inputTags">Tags (comma-separated)</label>
-            <input id="inputTags" type="text" placeholder="Action, Fantasy, Manhwa" />
           </div>
         </div>
       </div>

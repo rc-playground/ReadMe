@@ -22,6 +22,7 @@
     coverPlaceholder: document.getElementById('coverPlaceholder'),
 
     btnUploadReadMe: document.getElementById('btnUploadReadMe'),
+    btnDownloadEpub: document.getElementById('btnDownloadEpub'),
     btnDownloadCbz: document.getElementById('btnDownloadCbz'),
     btnDownloadPngs: document.getElementById('btnDownloadPngs'),
     btnRetryFailed: document.getElementById('btnRetryFailed'),
@@ -31,9 +32,11 @@
 
     btnToggleAdvanced: document.getElementById('btnToggleAdvanced'),
     advancedPanel: document.getElementById('advancedPanel'),
+    convertPngWrap: document.getElementById('convertPngWrap'),
     chkConvertPng: document.getElementById('chkConvertPng'),
     inputDelayMs: document.getElementById('inputDelayMs'),
     inputBatchMb: document.getElementById('inputBatchMb'),
+    inputLanguage: document.getElementById('inputLanguage'),
     selectTargetBook: document.getElementById('selectTargetBook'),
     inputReadMeUrl: document.getElementById('inputReadMeUrl'),
     inputTags: document.getElementById('inputTags'),
@@ -59,6 +62,7 @@
   };
 
   let currentParser = null;
+  let currentMediaType = 'images';
   let currentSynopsis = '';
   let chapters = [];
   let isRunning = false;
@@ -218,30 +222,43 @@
   // =========================================================================
   // Series Scanning & Chapter List Rendering
   // =========================================================================
-  async function scanUrl(url) {
+  function syncModeUi() {
+    const isText = currentMediaType === 'text';
+    el.btnDownloadEpub.classList.toggle('hidden', !isText);
+    el.btnDownloadCbz.classList.toggle('hidden', isText);
+    el.btnDownloadPngs.classList.toggle('hidden', isText);
+    el.convertPngWrap.classList.toggle('hidden', isText);
+  }
+
+  async function scanUrl(url, preferredFormat = el.selectType.value || 'auto') {
     if (!url || !/^https?:\/\//i.test(url)) {
       setProgress(0, 'Please enter a valid http(s) URL.');
       return;
     }
 
     el.inputUrl.value = url;
-    const parser = window.ReadMeParsers.getParserForUrl(url);
+    const parser = window.ReadMeParsers.getParserForUrl(url, preferredFormat);
     currentParser = parser;
+    currentMediaType = parser.mediaType || 'images';
+    syncModeUi();
     el.parserName.textContent = parser.name;
     setProgress(15, `Scanning chapters using ${parser.name}...`);
     log(`Scanning ${url} with ${parser.name}...`);
 
     try {
       const parsed = await parser.parseSeries(url);
+      currentMediaType = parsed.mediaType || parser.mediaType || 'images';
       el.inputUrl.value = parsed.seriesUrl || url;
       el.inputTitle.value = parsed.title || '';
       el.inputAuthor.value = parsed.author || 'Unknown Author';
-      el.selectType.value = parsed.contentType || 'auto';
+      el.selectType.value = parsed.contentType || (currentMediaType === 'text' ? 'webnovel' : 'auto');
       el.inputFilename.value = parsed.filename || window.ReadMeParsers.sanitizeFilename(parsed.title);
       el.inputCoverUrl.value = parsed.coverUrl || '';
       el.inputTags.value = (parsed.tags || []).join(', ');
+      el.inputLanguage.value = parsed.language || 'en';
       currentSynopsis = parsed.synopsis || '';
       updateCoverPreview();
+      syncModeUi();
 
       chapters = parsed.chapters || [];
       rebuildRangeDropdowns();
@@ -252,8 +269,8 @@
         setProgress(0, 'No chapters found on this page. Navigate to a series page and try again.');
         log('No chapters detected on page.', 'warn');
       } else {
-        setProgress(0, `Found ${chapters.length} chapters. Adjust range or checkboxes, then upload/download.`);
-        log(`Found ${chapters.length} chapters for "${parsed.title}".`, 'success');
+        setProgress(0, `Found ${chapters.length} chapters (${currentMediaType === 'text' ? 'Text → EPUB' : 'Images → CBZ'}).`);
+        log(`Found ${chapters.length} chapters for "${parsed.title}" (${currentMediaType}).`, 'success');
       }
     } catch (err) {
       setProgress(0, `Scan failed: ${err?.message || err}`);
@@ -440,6 +457,7 @@
     const hasSelection = selectedCount > 0 && !isRunning;
 
     el.btnUploadReadMe.disabled = !hasSelection;
+    el.btnDownloadEpub.disabled = !hasSelection;
     el.btnDownloadCbz.disabled = !hasSelection;
     el.btnDownloadPngs.disabled = !hasSelection;
     el.btnScanTab.disabled = isRunning;
@@ -469,7 +487,7 @@
       if (!readMeStatus.connected || !readMeStatus.driveConnected) {
         setProgress(
           0,
-          'Open ReadMe, sign in, and connect Google Drive before uploading (or use Download CBZ / PNGs).'
+          'Open ReadMe, sign in, and connect Google Drive before uploading (or use Pack EPUB / Download CBZ).'
         );
         log('Upload blocked: ReadMe tab is not signed in with Google Drive connected.', 'warn');
         return;
@@ -486,14 +504,20 @@
       .map((t) => t.trim())
       .filter(Boolean);
 
+    const activeParser =
+      currentParser ||
+      window.ReadMeParsers.getParserForUrl(el.inputUrl.value, el.selectType.value || 'auto');
+
     try {
       const result = await window.ReadMeScraper.runScrapeJob({
         mode,
-        parser: currentParser || window.ReadMeParsers.getParserForUrl(el.inputUrl.value),
+        mediaType: currentMediaType,
+        parser: activeParser,
         chapters: selected,
         meta: {
-          title: el.inputTitle.value.trim() || 'Untitled Manga',
+          title: el.inputTitle.value.trim() || 'Untitled Series',
           author: el.inputAuthor.value.trim() || 'Unknown Author',
+          language: el.inputLanguage.value.trim() || 'en',
           synopsis: currentSynopsis,
           contentType: el.selectType.value || 'auto',
           filename: el.inputFilename.value.trim() || el.inputTitle.value.trim(),
@@ -544,7 +568,22 @@
   });
 
   el.btnLoadUrl.addEventListener('click', () => {
-    void scanUrl(el.inputUrl.value.trim());
+    void scanUrl(el.inputUrl.value.trim(), el.selectType.value || 'auto');
+  });
+
+  el.selectType.addEventListener('change', () => {
+    const val = el.selectType.value;
+    if (val === 'webnovel' || val === 'ebook') {
+      currentMediaType = 'text';
+      currentParser = window.ReadMeParsers.GenericWebNovelParser;
+      el.parserName.textContent = currentParser.name;
+    } else if (val === 'manga' || val === 'webtoon') {
+      currentMediaType = 'images';
+      currentParser = window.ReadMeParsers.getParserForUrl(el.inputUrl.value, val);
+      el.parserName.textContent = currentParser.name;
+    }
+    syncModeUi();
+    updateActionButtons();
   });
 
   el.btnRefreshReadMe.addEventListener('click', () => {
@@ -617,6 +656,7 @@
   });
 
   el.btnUploadReadMe.addEventListener('click', () => void startJob('upload'));
+  el.btnDownloadEpub.addEventListener('click', () => void startJob('epub'));
   el.btnDownloadCbz.addEventListener('click', () => void startJob('cbz'));
   el.btnDownloadPngs.addEventListener('click', () => void startJob('pngs'));
   el.btnRetryFailed.addEventListener('click', () => {
@@ -635,12 +675,17 @@
   // =========================================================================
   (async () => {
     await loadSettings();
+    syncModeUi();
     await checkReadMeConnection();
-    // Auto-scan the active tab if it looks like WeebCentral
+    // Auto-scan the active tab if it matches WeebCentral or a known web novel site
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab?.url && window.ReadMeParsers.WeebCentralParser.matches(tab.url)) {
-        await scanUrl(tab.url);
+      if (
+        tab?.url &&
+        (window.ReadMeParsers.WeebCentralParser.matches(tab.url) ||
+          window.ReadMeParsers.GenericWebNovelParser.matches(tab.url))
+      ) {
+        await scanUrl(tab.url, 'auto');
       }
     } catch {
       // Ignore if tab cannot be read on init

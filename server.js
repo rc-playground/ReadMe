@@ -99,7 +99,7 @@ function defaultPreferences(ownerId) {
     fontSize: 17,
     lineHeight: 1.75,
     paragraphSpacing: 1.25,
-    maxWidth: 780,
+    maxWidth: 1040,
     textAlign: 'left',
     totalChaptersRead: 0,
     totalWordsRead: 0,

@@ -368,9 +368,14 @@ export function ChapterReader({
 
       {/* Main Centered Reading Column */}
       <main
-        className="mx-auto px-5 sm:px-8 pt-24 pb-12"
+        className="mx-auto px-5 sm:px-8 lg:px-12 pt-24 pb-12"
         style={{
-          maxWidth: chapter.chapterType === 'images' ? '920px' : `${preferences.maxWidth}px`,
+          maxWidth:
+            chapter.chapterType === 'images'
+              ? '920px'
+              : preferences.maxWidth === 0
+                ? '100%'
+                : `${preferences.maxWidth}px`,
         }}
       >
         <div className="text-center mb-12">
@@ -693,7 +698,7 @@ export function ChapterReader({
             </div>
 
             {/* Paragraph spacing */}
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 col-span-2">
               <span style={{ color: theme.muted }}>Paragraph gap</span>
               <div
                 className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
@@ -726,42 +731,86 @@ export function ChapterReader({
                 </button>
               </div>
             </div>
+          </div>
 
-            {/* Column width */}
-            <div className="space-y-1.5">
-              <span style={{ color: theme.muted }}>Text width</span>
-              <div
-                className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
-                style={{ borderColor: theme.border, backgroundColor: theme.bg }}
-              >
+          {/* Novel Text Width Presets + Custom Slider (text chapters only) */}
+          {chapter.chapterType === 'text' && (
+            <div className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span style={{ color: theme.muted }}>Text width</span>
+                <span className="font-medium tabular-nums">
+                  {preferences.maxWidth === 0 ? 'Full' : `${preferences.maxWidth}px`}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    ['Narrow', 760],
+                    ['Medium', 960],
+                    ['Wide', 1200],
+                    ['Full', 0],
+                  ] as const
+                ).map(([label, width]) => {
+                  const active = preferences.maxWidth === width;
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => onUpdatePreferences({ maxWidth: width })}
+                      className={`py-1.5 rounded-md border text-xs font-medium transition cursor-pointer ${
+                        active ? 'bg-[#cf2925] text-[#fff1f2] border-[#cf2925]' : hoverSurface
+                      }`}
+                      style={active ? undefined : { borderColor: theme.border }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   aria-label="Decrease text width"
-                  onClick={() =>
+                  onClick={() => {
+                    const current = preferences.maxWidth === 0 ? 1600 : preferences.maxWidth;
                     onUpdatePreferences({
-                      maxWidth: clampStep(preferences.maxWidth, -40, 560, 1040),
-                    })
-                  }
-                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                      maxWidth: clampStep(current, -40, 560, 1600),
+                    });
+                  }}
+                  className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}
+                  style={{ borderColor: theme.border }}
                 >
                   <Minus className="w-3.5 h-3.5" />
                 </button>
-                <span className="font-medium">{preferences.maxWidth}px</span>
+                <input
+                  type="range"
+                  min={560}
+                  max={1600}
+                  step={40}
+                  aria-label="Custom text width"
+                  value={preferences.maxWidth === 0 ? 1600 : Math.min(1600, Math.max(560, preferences.maxWidth))}
+                  onChange={(e) => onUpdatePreferences({ maxWidth: Number(e.target.value) })}
+                  className="flex-1 cursor-pointer"
+                />
                 <button
                   type="button"
                   aria-label="Increase text width"
-                  onClick={() =>
+                  onClick={() => {
+                    const current = preferences.maxWidth === 0 ? 1600 : preferences.maxWidth;
                     onUpdatePreferences({
-                      maxWidth: clampStep(preferences.maxWidth, 40, 560, 1040),
-                    })
-                  }
-                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                      maxWidth: clampStep(current, 40, 560, 1600),
+                    });
+                  }}
+                  className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}
+                  style={{ borderColor: theme.border }}
                 >
                   <Plus className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Alignment + Audio speed */}
           <div className="flex items-center justify-between gap-3 pt-1">

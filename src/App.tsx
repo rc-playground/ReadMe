@@ -11,7 +11,17 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { BookOpen, Flame, LogOut, Plus } from 'lucide-react';
+import {
+  BookOpen,
+  Compass,
+  Library,
+  LogOut,
+  Moon,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Sun,
+} from 'lucide-react';
 import {
   auth,
   db,
@@ -20,19 +30,69 @@ import {
   OperationType,
   signOutUser,
 } from './firebase';
-import type { Book, Bookmark, Chapter, ReaderPreferences } from './types';
+import type { Book, Bookmark, Chapter, ContentType, ReaderPreferences, ReadingStatus } from './types';
 import { DEFAULT_PREFERENCES } from './types';
 import { AuthGate } from './components/AuthGate';
-import { LibraryView } from './components/LibraryView';
-import { BookDetailView } from './components/BookDetailView';
+import { LibraryView, type LibraryLayoutMode, type SortKey } from './components/LibraryView';
+import { BookDetailView, type BookDetailTab } from './components/BookDetailView';
 import { ChapterReader } from './components/ChapterReader';
 import { UploadModal } from './components/UploadModal';
 
-type ViewMode = 'library' | 'book' | 'reader';
+type ViewMode = 'library' | 'browse' | 'book' | 'reader';
+
+function getInitialUrlParams() {
+  const params = new URLSearchParams(window.location.search);
+  const viewParam = params.get('view');
+  const view: ViewMode =
+    viewParam === 'browse' || viewParam === 'book' || viewParam === 'reader'
+      ? viewParam
+      : 'library';
+  const statusParam = params.get('status');
+  const status: 'all' | ReadingStatus =
+    statusParam === 'reading' ||
+    statusParam === 'plan_to_read' ||
+    statusParam === 'completed' ||
+    statusParam === 'on_hold' ||
+    statusParam === 'dropped'
+      ? statusParam
+      : 'all';
+  const typeParam = params.get('type');
+  const type: 'all' | ContentType =
+    typeParam === 'webnovel' || typeParam === 'ebook' || typeParam === 'manga' ? typeParam : 'all';
+  const sortParam = params.get('sort');
+  const sort: SortKey =
+    sortParam === 'updated' || sortParam === 'added' || sortParam === 'title'
+      ? sortParam
+      : 'lastRead';
+  const layout: LibraryLayoutMode = params.get('layout') === 'list' ? 'list' : 'grid';
+  const tabParam = params.get('tab');
+  const tab: BookDetailTab =
+    tabParam === 'search' || tabParam === 'bookmarks' ? tabParam : 'chapters';
+
+  return {
+    view,
+    bookId: params.get('book') || null,
+    chapterId: params.get('chapter') || null,
+    tab,
+    status,
+    type,
+    tag: params.get('tag') || null,
+    q: params.get('q') || '',
+    sort,
+    layout,
+  };
+}
 
 export default function App() {
+  const initial = useMemo(() => getInitialUrlParams(), []);
+
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+
+  const [siteTheme, setSiteTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window === 'undefined') return 'dark';
+    return window.localStorage.getItem('readme-site-theme') === 'light' ? 'light' : 'dark';
+  });
 
   const [books, setBooks] = useState<Book[]>([]);
   const [booksLoading, setBooksLoading] = useState(true);
@@ -43,10 +103,24 @@ export default function App() {
     updatedAt: '',
   });
 
-  // Navigation state
-  const [view, setView] = useState<ViewMode>('library');
-  const [selectedBookId, setSelectedBookId] = useState<string | null>(null);
-  const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
+  // Navigation & URL-synced filter state
+  const [view, setView] = useState<ViewMode>(initial.view);
+  const [selectedBookId, setSelectedBookId] = useState<string | null>(initial.bookId);
+  const [selectedChapterId, setSelectedChapterId] = useState<string | null>(initial.chapterId);
+  const [bookTab, setBookTab] = useState<BookDetailTab>(initial.tab);
+
+  const [statusFilter, setStatusFilter] = useState<'all' | ReadingStatus>(initial.status);
+  const [typeFilter, setTypeFilter] = useState<'all' | ContentType>(initial.type);
+  const [selectedTag, setSelectedTag] = useState<string | null>(initial.tag);
+  const [searchQuery, setSearchQuery] = useState(initial.q);
+  const [sortBy, setSortBy] = useState<SortKey>(initial.sort);
+  const [layoutMode, setLayoutMode] = useState<LibraryLayoutMode>(initial.layout);
+  const [filtersOpen, setFiltersOpen] = useState(
+    initial.view === 'browse' ||
+      initial.status !== 'all' ||
+      initial.type !== 'all' ||
+      Boolean(initial.tag)
+  );
 
   // Chapters for currently selected book
   const [chapters, setChapters] = useState<Chapter[]>([]);
@@ -56,6 +130,53 @@ export default function App() {
   const [uploadModalMode, setUploadModalMode] = useState<'new' | 'append' | null>(null);
 
   const authorized = Boolean(user && isAuthorizedEmail(user.email, user.emailVerified));
+
+  // Apply site theme to root <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('light', siteTheme === 'light');
+    root.classList.toggle('dark', siteTheme === 'dark');
+    window.localStorage.setItem('readme-site-theme', siteTheme);
+  }, [siteTheme]);
+
+  // Keep URL query params in sync with navigation, tabs, and filters
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (view !== 'library') params.set('view', view);
+    if ((view === 'book' || view === 'reader') && selectedBookId) {
+      params.set('book', selectedBookId);
+    }
+    if (view === 'reader' && selectedChapterId) {
+      params.set('chapter', selectedChapterId);
+    }
+    if (view === 'book' && bookTab !== 'chapters') {
+      params.set('tab', bookTab);
+    }
+    if (view === 'library' || view === 'browse') {
+      if (statusFilter !== 'all') params.set('status', statusFilter);
+      if (typeFilter !== 'all') params.set('type', typeFilter);
+      if (selectedTag) params.set('tag', selectedTag);
+      if (searchQuery.trim()) params.set('q', searchQuery.trim());
+      if (sortBy !== 'lastRead') params.set('sort', sortBy);
+      if (layoutMode !== 'grid') params.set('layout', layoutMode);
+    }
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
+    if (nextUrl !== `${window.location.pathname}${window.location.search}`) {
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }, [
+    view,
+    selectedBookId,
+    selectedChapterId,
+    bookTab,
+    statusFilter,
+    typeFilter,
+    selectedTag,
+    searchQuery,
+    sortBy,
+    layoutMode,
+  ]);
 
   // Auth listener + top-level Firestore subscriptions
   useEffect(() => {
@@ -228,7 +349,6 @@ export default function App() {
         updatedAt: now,
       });
 
-      // Update reading streak & stats
       const isNewDay = preferences.lastReadDate !== today;
       const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
       const nextStreak = !preferences.lastReadDate
@@ -264,18 +384,17 @@ export default function App() {
     }
   };
 
-  // Continue reading directly from hero button
   const handleContinueReading = (book: Book) => {
     setSelectedBookId(book.id);
     if (book.currentChapterId) {
       setSelectedChapterId(book.currentChapterId);
       setView('reader');
     } else {
+      setBookTab('chapters');
       setView('book');
     }
   };
 
-  // If user clicked Continue Reading before chapters loaded, auto-select chapter once loaded
   useEffect(() => {
     if (view === 'reader' && selectedBook && chapters.length > 0 && !selectedChapter) {
       const target =
@@ -354,10 +473,29 @@ export default function App() {
     }
   };
 
+  const navigateHome = () => {
+    setView('library');
+    setSelectedBookId(null);
+    setSelectedChapterId(null);
+    setStatusFilter('all');
+    setTypeFilter('all');
+    setSelectedTag(null);
+    setSearchQuery('');
+    setFiltersOpen(false);
+  };
+
+  const navigateBrowse = (presetStatus?: 'all' | ReadingStatus) => {
+    setView('browse');
+    setSelectedBookId(null);
+    setSelectedChapterId(null);
+    if (presetStatus) setStatusFilter(presetStatus);
+    setFiltersOpen(true);
+  };
+
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#0e0e11] flex items-center justify-center">
-        <div className="w-8 h-8 rounded-full border-2 border-[#7c5cff] border-t-transparent animate-spin" />
+      <div className="min-h-screen bg-[var(--bg)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-full border-2 border-[var(--primary)] border-t-transparent animate-spin" />
       </div>
     );
   }
@@ -370,7 +508,6 @@ export default function App() {
     return <AuthGate unauthorizedEmail={user.email} />;
   }
 
-  // Reader View takes over full screen cleanly
   if (view === 'reader' && selectedBook && selectedChapter) {
     return (
       <ChapterReader
@@ -380,6 +517,7 @@ export default function App() {
         preferences={preferences}
         chapterBookmark={activeChapterBookmark}
         onBackToBook={() => setView('book')}
+        onGoHome={navigateHome}
         onSelectChapter={(ch) => openChapter(selectedBook, ch)}
         onUpdatePreferences={handleUpdatePreferences}
         onSaveBookmark={handleSaveBookmark}
@@ -388,68 +526,145 @@ export default function App() {
     );
   }
 
-  return (
-    <div className="min-h-screen bg-[#0e0e11] text-[#ececf1] flex flex-col">
-      {/* Fenrir Realm–inspired Top Navigation Bar */}
-      <header className="sticky top-0 z-30 bg-[#0e0e11]/90 backdrop-blur-md border-b border-[#20202c]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <button
-            type="button"
-            onClick={() => {
-              setView('library');
-              setSelectedBookId(null);
-              setSelectedChapterId(null);
-            }}
-            className="flex items-center gap-2.5 cursor-pointer group"
-          >
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#7c5cff] to-[#5a3de0] flex items-center justify-center shadow-md shadow-[#7c5cff]/25">
-              <BookOpen className="w-5 h-5 text-white" />
-            </div>
-            <span className="text-lg font-bold tracking-tight text-white group-hover:text-[#c4b5fd] transition">
-              ReadMe
-            </span>
-          </button>
+  const activeFilterCount =
+    (statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0) + (selectedTag ? 1 : 0);
 
-          <div className="flex items-center gap-3">
-            {/* Compact Reading Stats Pill */}
-            {(preferences.totalChaptersRead > 0 || preferences.readingStreakDays > 0) && (
-              <div className="hidden md:flex items-center gap-2.5 rounded-full bg-[#171720] border border-[#262635] px-3.5 py-1.5 text-xs text-[#b8b8c8]">
-                <span className="inline-flex items-center gap-1 text-amber-400 font-semibold">
-                  <Flame className="w-3.5 h-3.5" />
-                  {preferences.readingStreakDays || 1}d
-                </span>
-                <span className="text-[#343448]">·</span>
-                <span>{preferences.totalChaptersRead} ch read</span>
-              </div>
-            )}
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)] flex flex-col">
+      {/* Fenrir Realm 72px Top Navigation Bar */}
+      <header className="sticky top-0 z-30 h-[72px] bg-[var(--surface)] border-b border-[var(--border)]">
+        <div className="h-full max-w-[1536px] mx-auto px-5 flex items-center justify-between gap-4">
+          {/* Left: Brand + Primary Nav */}
+          <div className="flex items-center gap-6 h-full min-w-0">
+            <button
+              type="button"
+              onClick={navigateHome}
+              className="flex items-center gap-2.5 cursor-pointer group shrink-0"
+            >
+              <span className="w-9 h-9 rounded-lg bg-[var(--primary)] flex items-center justify-center text-[var(--primary-fg)] transition-transform duration-200 group-hover:scale-105">
+                <BookOpen className="w-5 h-5" />
+              </span>
+              <span className="font-brand text-xl font-bold tracking-tight text-[var(--fg)]">
+                ReadMe
+              </span>
+            </button>
+
+            <nav aria-label="Primary" className="hidden md:flex items-center gap-1 h-full">
+              <button
+                type="button"
+                onClick={navigateHome}
+                className={`h-full px-3 inline-flex items-center gap-2 text-sm font-medium border-b-2 transition cursor-pointer ${
+                  view === 'library' && statusFilter === 'all'
+                    ? 'border-[var(--primary)] text-[var(--primary)]'
+                    : 'border-transparent text-[var(--fg-secondary)] hover:text-[var(--primary)]'
+                }`}
+              >
+                <Library className="w-4 h-4" />
+                Library
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateBrowse('all')}
+                className={`h-full px-3 inline-flex items-center gap-2 text-sm font-medium border-b-2 transition cursor-pointer ${
+                  view === 'browse' && statusFilter !== 'reading'
+                    ? 'border-[var(--primary)] text-[var(--primary)]'
+                    : 'border-transparent text-[var(--fg-secondary)] hover:text-[var(--primary)]'
+                }`}
+              >
+                <Compass className="w-4 h-4" />
+                Browse
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateBrowse('reading')}
+                className={`h-full px-3 inline-flex items-center gap-2 text-sm font-medium border-b-2 transition cursor-pointer ${
+                  statusFilter === 'reading' && (view === 'browse' || view === 'library')
+                    ? 'border-[var(--primary)] text-[var(--primary)]'
+                    : 'border-transparent text-[var(--fg-secondary)] hover:text-[var(--primary)]'
+                }`}
+              >
+                Reading
+              </button>
+            </nav>
+          </div>
+
+          {/* Right: Fenrir Compound Search + Theme Toggle + Upload + Account */}
+          <div className="flex items-center gap-2.5">
+            <div className="hidden sm:flex items-center rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus-within:border-[var(--primary)] transition h-9 pl-3 pr-1">
+              <Search className="w-4 h-4 text-[var(--fg-muted)] shrink-0" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (view === 'book') {
+                    setView('browse');
+                    setSelectedBookId(null);
+                  }
+                }}
+                placeholder="Search library…"
+                aria-label="Search library"
+                className="w-36 lg:w-52 bg-transparent px-2.5 text-sm text-[var(--fg)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (view === 'book') {
+                    navigateBrowse();
+                  } else {
+                    setFiltersOpen((v) => !v);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs font-medium transition cursor-pointer ${
+                  filtersOpen || activeFilterCount > 0
+                    ? 'bg-[var(--primary)] text-[var(--primary-fg)]'
+                    : 'bg-[var(--surface)] text-[var(--fg-secondary)] hover:text-[var(--fg)]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Filter</span>
+                {activeFilterCount > 0 && <span>{activeFilterCount}</span>}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSiteTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              className="w-9 h-9 rounded-md border border-[var(--input-border)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] inline-flex items-center justify-center text-[var(--fg-secondary)] hover:text-[var(--fg)] transition cursor-pointer"
+              title={siteTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              aria-label={siteTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            >
+              {siteTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
 
             <button
               type="button"
               onClick={() => setUploadModalMode('new')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#7c5cff] hover:bg-[#6b48ff] px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-md shadow-[#7c5cff]/20 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-9 rounded-md border border-[var(--input-border)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-3.5 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>Upload</span>
+              <span className="hidden sm:inline">Upload book</span>
             </button>
 
-            <div className="flex items-center gap-2 pl-2 border-l border-[#242432]">
+            <div className="flex items-center gap-1.5 pl-2 border-l border-[var(--border)]">
               {user.photoURL ? (
                 <img
                   src={user.photoURL}
-                  alt={user.displayName || 'User'}
-                  className="w-8 h-8 rounded-full border border-[#343446]"
+                  alt={user.displayName || 'Account'}
+                  className="w-8 h-8 rounded-full border border-[var(--border)]"
                   referrerPolicy="no-referrer"
                 />
               ) : (
-                <div className="w-8 h-8 rounded-full bg-[#242433] flex items-center justify-center text-xs font-semibold text-[#c4b5fd]">
+                <div className="w-8 h-8 rounded-full bg-[var(--surface-elevated)] flex items-center justify-center text-xs font-semibold text-[var(--fg)]">
                   {(user.email || 'U')[0].toUpperCase()}
                 </div>
               )}
               <button
                 type="button"
                 onClick={() => signOutUser()}
-                className="p-2 rounded-lg text-[#8d8d9e] hover:text-white hover:bg-[#1c1c27] transition cursor-pointer"
+                className="w-9 h-9 rounded-md inline-flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-elevated)] transition cursor-pointer"
                 title="Sign out"
+                aria-label="Sign out"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -466,6 +681,8 @@ export default function App() {
             chapters={chapters}
             chaptersLoading={chaptersLoading}
             bookmarks={bookBookmarks}
+            activeTab={bookTab}
+            onChangeTab={setBookTab}
             onBack={() => {
               setView('library');
               setSelectedBookId(null);
@@ -483,15 +700,65 @@ export default function App() {
           <LibraryView
             books={books}
             loading={booksLoading}
+            mode={view === 'browse' ? 'browse' : 'home'}
+            statusFilter={statusFilter}
+            typeFilter={typeFilter}
+            selectedTag={selectedTag}
+            searchQuery={searchQuery}
+            sortBy={sortBy}
+            layoutMode={layoutMode}
+            filtersOpen={filtersOpen}
+            onStatusChange={setStatusFilter}
+            onTypeChange={setTypeFilter}
+            onTagChange={setSelectedTag}
+            onSearchChange={setSearchQuery}
+            onSortChange={setSortBy}
+            onLayoutChange={setLayoutMode}
+            onToggleFilters={() => setFiltersOpen((v) => !v)}
             onSelectBook={(book) => {
               setSelectedBookId(book.id);
+              setBookTab('chapters');
               setView('book');
             }}
             onContinueReading={handleContinueReading}
             onOpenUpload={() => setUploadModalMode('new')}
+            onViewAllBrowse={() => navigateBrowse('all')}
           />
         )}
       </main>
+
+      {/* Fenrir Realm Footer with Crimson Top Border */}
+      <footer className="mt-16 border-t-2 border-[var(--primary)] bg-[var(--surface)]">
+        <div className="max-w-[1536px] mx-auto px-5 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm">
+          <div className="flex items-center gap-2.5">
+            <span className="font-brand text-base font-bold text-[var(--fg)]">ReadMe</span>
+            <span className="text-xs text-[var(--fg-muted)]">Personal library</span>
+          </div>
+          <div className="flex items-center gap-5 text-xs text-[var(--fg-muted)]">
+            <button
+              type="button"
+              onClick={navigateHome}
+              className="hover:text-[var(--fg)] transition cursor-pointer"
+            >
+              Library
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateBrowse('all')}
+              className="hover:text-[var(--fg)] transition cursor-pointer"
+            >
+              Browse
+            </button>
+            <button
+              type="button"
+              onClick={() => setUploadModalMode('new')}
+              className="hover:text-[var(--fg)] transition cursor-pointer"
+            >
+              Upload book
+            </button>
+          </div>
+        </div>
+      </footer>
 
       {/* Upload / Append Modal */}
       {uploadModalMode && (
@@ -502,6 +769,7 @@ export default function App() {
           onImported={(created) => {
             setUploadModalMode(null);
             setSelectedBookId(created.id);
+            setBookTab('chapters');
             setView('book');
           }}
         />

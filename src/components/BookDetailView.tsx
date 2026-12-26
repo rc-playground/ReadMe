@@ -3,12 +3,10 @@ import {
   ArrowDownUp,
   ArrowLeft,
   Bookmark as BookmarkIcon,
-  Calendar,
   Check,
-  Clock,
+  ChevronRight,
   Edit3,
   ImagePlus,
-  Loader2,
   Play,
   RefreshCw,
   Search,
@@ -19,28 +17,39 @@ import { deleteBookById, searchBookChapters } from '../api';
 import type { Book, Bookmark, Chapter, ContentType, ReadingStatus, SearchMatch } from '../types';
 import { CONTENT_TYPE_LABELS, STATUS_LABELS, formatShortDate } from '../types';
 import { BookCover } from './BookCover';
+import { ModalDialog } from './ModalDialog';
+
+export type BookDetailTab = 'chapters' | 'search' | 'bookmarks';
 
 interface BookDetailViewProps {
   book: Book;
   chapters: Chapter[];
   chaptersLoading: boolean;
   bookmarks: Bookmark[];
+  activeTab: BookDetailTab;
+  onChangeTab: (tab: BookDetailTab) => void;
   onBack: () => void;
   onOpenChapter: (chapter: Chapter) => void;
   onOpenAppend: () => void;
   onUpdateBook: (
     bookId: string,
-    updates: Partial<Pick<Book, 'title' | 'author' | 'synopsis' | 'contentType' | 'status' | 'tags' | 'coverDataUrl'>>
+    updates: Partial<
+      Pick<Book, 'title' | 'author' | 'synopsis' | 'contentType' | 'status' | 'tags' | 'coverDataUrl'>
+    >
   ) => Promise<void>;
   onDeleteBookmark: (bookmarkId: string) => Promise<void>;
   onDeletedBook: () => void;
 }
+
+const CHAPTERS_PAGE_SIZE = 60;
 
 export function BookDetailView({
   book,
   chapters,
   chaptersLoading,
   bookmarks,
+  activeTab,
+  onChangeTab,
   onBack,
   onOpenChapter,
   onOpenAppend,
@@ -48,9 +57,10 @@ export function BookDetailView({
   onDeleteBookmark,
   onDeletedBook,
 }: BookDetailViewProps) {
-  const [activeTab, setActiveTab] = useState<'chapters' | 'search' | 'bookmarks'>('chapters');
   const [chapterOrder, setChapterOrder] = useState<'asc' | 'desc'>('asc');
   const [chapterFilter, setChapterFilter] = useState('');
+  const [visibleChaptersCount, setVisibleChaptersCount] = useState(CHAPTERS_PAGE_SIZE);
+  const [synopsisExpanded, setSynopsisExpanded] = useState(false);
 
   // In-book full-text search
   const [searchQuery, setSearchQuery] = useState('');
@@ -67,9 +77,10 @@ export function BookDetailView({
   const [editType, setEditType] = useState<ContentType>(book.contentType);
   const [editTags, setEditTags] = useState((book.tags || []).join(', '));
   const [editCover, setEditCover] = useState(book.coverDataUrl);
+  const [coverError, setCoverError] = useState<string | null>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
 
-  // Delete confirmation
+  // Delete confirmation modal
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -85,6 +96,10 @@ export function BookDetailView({
         : b.chapterNumber - a.chapterNumber
     );
   }, [chapters, chapterOrder, chapterFilter]);
+
+  const displayedChapters = chapterFilter.trim()
+    ? sortedChapters
+    : sortedChapters.slice(0, visibleChaptersCount);
 
   const resumeChapter = useMemo(() => {
     if (chapters.length === 0) return null;
@@ -146,28 +161,31 @@ export function BookDetailView({
     }
   };
 
+  const longSynopsis = (book.synopsis || '').length > 260;
+
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
-      {/* Back button */}
+    <div className="max-w-[1536px] mx-auto px-5 py-7 space-y-8">
       <button
         type="button"
         onClick={onBack}
-        className="inline-flex items-center gap-2 text-sm text-[#9ca3af] hover:text-white transition cursor-pointer"
+        className="inline-flex items-center gap-2 text-sm text-[var(--fg-muted)] hover:text-[var(--fg)] transition cursor-pointer"
       >
         <ArrowLeft className="w-4 h-4" />
-        Back to Library
+        Back to library
       </button>
 
-      {/* Book Hero */}
-      <div className="relative rounded-2xl overflow-hidden border border-[#262635] bg-[#15151d] p-6 sm:p-8 shadow-xl">
+      {/* Fenrir Realm Novel Detail Hero */}
+      <section className="relative rounded-xl overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
         {book.coverDataUrl && (
           <div
-            className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-10 blur-2xl scale-110"
+            className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-15 blur-2xl scale-110"
             style={{ backgroundImage: `url(${book.coverDataUrl})` }}
           />
         )}
-        <div className="relative flex flex-col md:flex-row gap-7">
-          <div className="w-40 sm:w-48 aspect-[2/3] rounded-xl overflow-hidden border border-white/10 shadow-2xl shrink-0 mx-auto md:mx-0">
+        <div className="pointer-events-none absolute inset-0 bg-[var(--surface)]/80" />
+
+        <div className="relative p-6 sm:p-8 flex flex-col md:flex-row gap-7">
+          <div className="w-40 sm:w-48 aspect-[2/3] rounded-lg overflow-hidden border border-[var(--border)] shrink-0 mx-auto md:mx-0 bg-[var(--surface-elevated)]">
             <BookCover
               title={book.title}
               author={book.author}
@@ -177,31 +195,28 @@ export function BookDetailView({
           </div>
 
           <div className="flex-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="rounded-full bg-[#7c5cff]/20 border border-[#7c5cff]/35 px-2.5 py-0.5 font-medium text-[#c4b5fd]">
-                {CONTENT_TYPE_LABELS[book.contentType]}
-              </span>
-              <span className="rounded-full bg-[#222230] px-2.5 py-0.5 text-[#b4b4c5]">
-                {book.chapterCount} Chapter{book.chapterCount === 1 ? '' : 's'}
-              </span>
-              {book.totalWords > 0 && (
-                <span className="rounded-full bg-[#222230] px-2.5 py-0.5 text-[#b4b4c5]">
-                  {book.totalWords.toLocaleString()} words
-                </span>
-              )}
-            </div>
-
-            <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-white tracking-tight">
+            <h1 className="text-2xl sm:text-3xl font-semibold text-[var(--fg)] tracking-tight">
               {book.title}
             </h1>
-            <p className="mt-1 text-sm text-[#9ca3af]">by {book.author}</p>
+            <p className="mt-1 text-sm text-[var(--fg-muted)]">
+              by <span className="text-[var(--accent-link)]">{book.author}</span>
+            </p>
+
+            {/* Plain metadata row without dot separators */}
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--fg-muted)] tabular-nums">
+              <span>{CONTENT_TYPE_LABELS[book.contentType]}</span>
+              <span>
+                {book.chapterCount} {book.chapterCount === 1 ? 'chapter' : 'chapters'}
+              </span>
+              {book.totalWords > 0 && <span>{book.totalWords.toLocaleString()} words</span>}
+            </div>
 
             {book.tags?.length > 0 && (
               <div className="mt-3.5 flex flex-wrap gap-1.5">
                 {book.tags.map((tag) => (
                   <span
                     key={tag}
-                    className="rounded-md bg-[#1f1f2b] border border-[#2d2d3e] px-2.5 py-0.5 text-xs text-[#c0c0d2]"
+                    className="rounded-md bg-[var(--surface-elevated)] px-2.5 py-1 text-xs text-[var(--fg-secondary)]"
                   >
                     {tag}
                   </span>
@@ -210,36 +225,51 @@ export function BookDetailView({
             )}
 
             {book.synopsis && (
-              <p className="mt-4 text-sm text-[#b8b8c8] leading-relaxed whitespace-pre-line">
-                {book.synopsis}
-              </p>
+              <div className="mt-4">
+                <p
+                  className={`text-sm text-[var(--fg-secondary)] leading-relaxed whitespace-pre-line ${
+                    longSynopsis && !synopsisExpanded ? 'line-clamp-3' : ''
+                  }`}
+                >
+                  {book.synopsis}
+                </p>
+                {longSynopsis && (
+                  <button
+                    type="button"
+                    onClick={() => setSynopsisExpanded((v) => !v)}
+                    className="mt-1.5 text-xs font-medium text-[var(--accent-link)] hover:underline cursor-pointer"
+                  >
+                    {synopsisExpanded ? 'Show less' : 'Show more'}
+                  </button>
+                )}
+              </div>
             )}
 
-            {/* Progress */}
+            {/* Reading progress */}
             <div className="mt-5 max-w-md">
-              <div className="flex items-center justify-between text-xs text-[#9ca3af] mb-1.5">
+              <div className="flex items-center justify-between text-xs text-[var(--fg-muted)] mb-1.5 tabular-nums">
                 <span>
                   {book.currentChapterNumber > 0
-                    ? `On Chapter ${book.currentChapterNumber} of ${book.chapterCount}`
-                    : 'Not started yet'}
+                    ? `Chapter ${book.currentChapterNumber} of ${book.chapterCount}`
+                    : 'Not started'}
                 </span>
-                <span className="font-medium text-[#c4b5fd]">{progressPct}%</span>
+                <span>{progressPct}%</span>
               </div>
-              <div className="h-1.5 rounded-full bg-[#242433] overflow-hidden">
+              <div className="h-1.5 rounded-full bg-[var(--surface-elevated)] overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#7c5cff] to-[#a78bfa]"
+                  className="h-full rounded-full bg-[var(--primary)] transition-all"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
             </div>
 
-            {/* Primary & Secondary Actions */}
-            <div className="mt-6 flex flex-wrap items-center gap-3">
+            {/* Action bar: single filled primary CTA */}
+            <div className="mt-6 flex flex-wrap items-center gap-2.5">
               {resumeChapter && (
                 <button
                   type="button"
                   onClick={() => onOpenChapter(resumeChapter)}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#7c5cff] hover:bg-[#6b48ff] px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#7c5cff]/25 transition cursor-pointer"
+                  className="inline-flex items-center gap-2 h-10 rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] px-5 text-sm font-semibold text-[var(--primary-fg)] transition cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   {book.currentChapterNumber > 0
@@ -251,12 +281,12 @@ export function BookDetailView({
               <select
                 value={book.status}
                 onChange={(e) => onUpdateBook(book.id, { status: e.target.value as ReadingStatus })}
-                aria-label="Reading status"
-                className="rounded-xl bg-[#20202d] border border-[#323246] focus:border-[#7c5cff] focus:outline-none px-3.5 py-2.5 text-sm font-medium text-white cursor-pointer"
+                aria-label="Reading shelf"
+                className="h-10 rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none px-3 text-sm font-medium text-[var(--fg)] cursor-pointer"
               >
                 {Object.entries(STATUS_LABELS).map(([val, label]) => (
                   <option key={val} value={val}>
-                    Shelf: {label}
+                    {label}
                   </option>
                 ))}
               </select>
@@ -264,10 +294,10 @@ export function BookDetailView({
               <button
                 type="button"
                 onClick={onOpenAppend}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#20202d] hover:bg-[#2a2a3b] border border-[#323246] px-4 py-2.5 text-sm font-medium text-[#e4e4ee] transition cursor-pointer"
+                className="inline-flex items-center gap-2 h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] px-3.5 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
               >
-                <RefreshCw className="w-4 h-4 text-[#a78bfa]" />
-                Update / Add Chapters
+                <RefreshCw className="w-4 h-4" />
+                Add chapters
               </button>
 
               <button
@@ -279,9 +309,10 @@ export function BookDetailView({
                   setEditType(book.contentType);
                   setEditTags((book.tags || []).join(', '));
                   setEditCover(book.coverDataUrl);
+                  setCoverError(null);
                   setEditing(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1c1c27] hover:bg-[#262635] border border-[#2d2d3f] px-3.5 py-2.5 text-sm text-[#c4c4d4] transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] px-3.5 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
               >
                 <Edit3 className="w-4 h-4" />
                 Edit
@@ -290,140 +321,151 @@ export function BookDetailView({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1c1c27] hover:bg-rose-500/15 border border-[#2d2d3f] hover:border-rose-500/35 px-3.5 py-2.5 text-sm text-[#a1a1b5] hover:text-rose-300 transition cursor-pointer"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--destructive)]/15 border border-[var(--input-border)] hover:border-[var(--destructive)]/40 text-[var(--fg-muted)] hover:text-[var(--destructive)] transition cursor-pointer"
+                title="Delete book"
+                aria-label="Delete book"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Tabs: Chapters / In-Book Search / Bookmarks */}
-      <div className="space-y-4">
-        <div className="flex items-center gap-2 border-b border-[#242433]">
-          <button
-            type="button"
-            onClick={() => setActiveTab('chapters')}
-            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition cursor-pointer ${
-              activeTab === 'chapters'
-                ? 'border-[#8b6cff] text-white'
-                : 'border-transparent text-[#8d8d9e] hover:text-white'
-            }`}
-          >
-            Chapters ({chapters.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('search')}
-            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'search'
-                ? 'border-[#8b6cff] text-white'
-                : 'border-transparent text-[#8d8d9e] hover:text-white'
-            }`}
-          >
-            <Search className="w-3.5 h-3.5" />
-            Search in Book
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('bookmarks')}
-            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
-              activeTab === 'bookmarks'
-                ? 'border-[#8b6cff] text-white'
-                : 'border-transparent text-[#8d8d9e] hover:text-white'
-            }`}
-          >
-            <BookmarkIcon className="w-3.5 h-3.5" />
-            Bookmarks &amp; Notes ({bookmarks.length})
-          </button>
+      {/* Fenrir Realm 3-Tab Switcher (URL-synced) */}
+      <section className="space-y-5">
+        <div className="flex items-center gap-1 border-b border-[var(--border)]" role="tablist">
+          {(
+            [
+              ['chapters', `Chapters (${chapters.length})`, null],
+              ['search', 'Search', Search],
+              ['bookmarks', `Bookmarks (${bookmarks.length})`, BookmarkIcon],
+            ] as const
+          ).map(([id, label, Icon]) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onChangeTab(id)}
+                className={`px-4 py-2.5 text-sm font-medium border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 -mb-px ${
+                  active
+                    ? 'border-[var(--primary)] text-[var(--fg)]'
+                    : 'border-transparent text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                {Icon && <Icon className="w-3.5 h-3.5" />}
+                {label}
+              </button>
+            );
+          })}
         </div>
 
-        {/* Chapters Tab */}
+        {/* Chapters Tab (Fenrir 3-Column Chapter Grid) */}
         {activeTab === 'chapters' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="relative w-full sm:w-72">
-                <Search className="w-4 h-4 text-[#7c7c92] absolute left-3 top-1/2 -translate-y-1/2" />
+              <div className="relative w-full sm:w-80">
+                <Search className="w-4 h-4 text-[var(--fg-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
-                  type="text"
+                  type="search"
                   value={chapterFilter}
                   onChange={(e) => setChapterFilter(e.target.value)}
-                  placeholder="Jump to chapter number or title…"
-                  className="w-full rounded-lg bg-[#16161e] border border-[#272736] focus:border-[#7c5cff] focus:outline-none pl-9 pr-3 py-2 text-xs text-white placeholder-[#717186]"
+                  placeholder="Search chapter number or title…"
+                  aria-label="Search chapters"
+                  className="w-full h-9 rounded-md bg-[var(--surface)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none pl-9 pr-3 text-sm text-[var(--fg)] placeholder:text-[var(--fg-muted)]"
                 />
               </div>
 
               <button
                 type="button"
                 onClick={() => setChapterOrder(chapterOrder === 'asc' ? 'desc' : 'asc')}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#181822] hover:bg-[#222230] border border-[#282838] px-3 py-2 text-xs font-medium text-[#d4d4e2] transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 rounded-md bg-[var(--surface)] hover:bg-[var(--surface-elevated)] border border-[var(--input-border)] px-3 text-xs font-medium text-[var(--fg-secondary)] transition cursor-pointer"
               >
-                <ArrowDownUp className="w-3.5 h-3.5 text-[#a78bfa]" />
-                {chapterOrder === 'asc' ? 'Oldest First (Ch. 1 → End)' : 'Newest First'}
+                <ArrowDownUp className="w-3.5 h-3.5" />
+                {chapterOrder === 'asc' ? 'Oldest first' : 'Newest first'}
               </button>
             </div>
 
             {chaptersLoading ? (
-              <div className="py-12 flex justify-center text-[#9ca3af]">
-                <Loader2 className="w-6 h-6 animate-spin" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {Array.from({ length: 9 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse"
+                  />
+                ))}
               </div>
-            ) : sortedChapters.length === 0 ? (
-              <div className="rounded-xl bg-[#15151c] border border-[#242432] p-10 text-center text-sm text-[#8d8d9e]">
-                No chapters match your filter.
+            ) : displayedChapters.length === 0 ? (
+              <div className="rounded-lg bg-[var(--surface)] border border-[var(--border)] p-10 text-center text-sm text-[var(--fg-muted)]">
+                No chapters match your search.
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {sortedChapters.map((ch) => {
-                  const isCurrent = ch.chapterNumber === book.currentChapterNumber;
-                  const isRead =
-                    book.currentChapterNumber > 0 && ch.chapterNumber < book.currentChapterNumber;
-                  return (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {displayedChapters.map((ch) => {
+                    const isCurrent = ch.chapterNumber === book.currentChapterNumber;
+                    const isRead =
+                      book.currentChapterNumber > 0 && ch.chapterNumber < book.currentChapterNumber;
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => onOpenChapter(ch)}
+                        className={`flex items-center justify-between gap-3 rounded-lg px-3.5 py-3 text-left border transition cursor-pointer group ${
+                          isCurrent
+                            ? 'bg-[var(--primary)]/10 border-[var(--primary)] text-[var(--fg)]'
+                            : isRead
+                              ? 'bg-[var(--surface-subtle)] border-[var(--border)] text-[var(--fg-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--fg)]'
+                              : 'bg-[var(--surface)] border-[var(--border)] text-[var(--fg)] hover:bg-[var(--surface-elevated)]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`text-xs font-semibold shrink-0 tabular-nums ${
+                                isCurrent ? 'text-[var(--accent-link)]' : 'text-[var(--fg-muted)]'
+                              }`}
+                            >
+                              Ch. {ch.chapterNumber}
+                            </span>
+                            <span className="text-sm font-medium truncate">{ch.title}</span>
+                          </div>
+                          <div className="mt-1 flex items-center gap-3 text-xs text-[var(--fg-muted)] tabular-nums">
+                            <span>{ch.readTimeMinutes} min</span>
+                            <span>{formatShortDate(ch.addedAt)}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isCurrent ? (
+                            <span className="rounded bg-[var(--primary)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--primary-fg)]">
+                              Current
+                            </span>
+                          ) : isRead ? (
+                            <Check className="w-4 h-4 text-[var(--fg-muted)]" />
+                          ) : null}
+                          <ChevronRight className="w-4 h-4 text-[var(--fg-muted)] group-hover:text-[var(--fg)]" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {!chapterFilter.trim() && visibleChaptersCount < sortedChapters.length && (
+                  <div className="pt-2 flex justify-center">
                     <button
-                      key={ch.id}
                       type="button"
-                      onClick={() => onOpenChapter(ch)}
-                      className={`flex items-center justify-between gap-3 rounded-xl px-4 py-3.5 text-left border transition cursor-pointer ${
-                        isCurrent
-                          ? 'bg-[#7c5cff]/15 border-[#7c5cff]/50 text-white'
-                          : isRead
-                            ? 'bg-[#131319] border-[#20202c] text-[#84849a] hover:bg-[#1a1a24] hover:text-white'
-                            : 'bg-[#16161f] border-[#252534] text-[#e6e6f0] hover:bg-[#1e1e2a] hover:border-[#393952]'
-                      }`}
+                      onClick={() => setVisibleChaptersCount((c) => c + CHAPTERS_PAGE_SIZE)}
+                      className="rounded-md border border-[var(--input-border)] bg-[var(--surface)] hover:bg-[var(--surface-elevated)] px-5 py-2 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`text-xs font-semibold shrink-0 ${
-                              isCurrent ? 'text-[#c4b5fd]' : 'text-[#7f7f96]'
-                            }`}
-                          >
-                            Ch. {ch.chapterNumber}
-                          </span>
-                          <span className="text-sm font-medium truncate">{ch.title}</span>
-                        </div>
-                        <div className="mt-1 flex items-center gap-3 text-[11px] text-[#7a7a90]">
-                          <span className="inline-flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            {ch.readTimeMinutes} min read
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <Calendar className="w-3 h-3" />
-                            {formatShortDate(ch.addedAt)}
-                          </span>
-                        </div>
-                      </div>
-                      {isCurrent ? (
-                        <span className="rounded-full bg-[#7c5cff] px-2 py-0.5 text-[10px] font-semibold text-white shrink-0">
-                          Reading
-                        </span>
-                      ) : isRead ? (
-                        <Check className="w-4 h-4 text-emerald-400/70 shrink-0" />
-                      ) : null}
+                      Show more ({sortedChapters.length - visibleChaptersCount} remaining)
                     </button>
-                  );
-                })}
-              </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
@@ -431,37 +473,41 @@ export function BookDetailView({
         {/* Search Tab */}
         {activeTab === 'search' && (
           <div className="space-y-4">
-            <form onSubmit={handleSearch} className="flex gap-2.5">
+            <form onSubmit={handleSearch} className="flex gap-2.5 max-w-2xl">
               <div className="relative flex-1">
-                <Search className="w-4 h-4 text-[#7c7c92] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-[var(--fg-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
-                  type="text"
+                  type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search a character name, sect, place, or quote across all chapters…"
-                  className="w-full rounded-xl bg-[#16161e] border border-[#282838] focus:border-[#7c5cff] focus:outline-none pl-10 pr-4 py-2.5 text-sm text-white placeholder-[#717186]"
+                  placeholder="Search text across all chapters…"
+                  aria-label="Search text in book"
+                  className="w-full h-10 rounded-md bg-[var(--surface)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none pl-9 pr-3 text-sm text-[var(--fg)] placeholder:text-[var(--fg-muted)]"
                 />
               </div>
               <button
                 type="submit"
                 disabled={searching || searchQuery.trim().length < 2}
-                className="rounded-xl bg-[#7c5cff] hover:bg-[#6b48ff] disabled:opacity-50 px-5 py-2.5 text-sm font-semibold text-white transition cursor-pointer"
+                className="h-10 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] disabled:opacity-50 px-4 text-sm font-medium text-[var(--fg)] transition cursor-pointer"
               >
-                {searching ? 'Searching…' : 'Search'}
+                {searching ? 'Searching…' : 'Search book'}
               </button>
             </form>
 
             {searchError && (
-              <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 p-3.5 text-xs text-rose-300">
+              <div
+                role="alert"
+                className="rounded-md bg-[var(--destructive)]/10 border border-[var(--destructive)]/25 px-3.5 py-2.5 text-xs text-[var(--destructive)]"
+              >
                 {searchError}
               </div>
             )}
 
             {searchResults && (
               <div className="space-y-2.5">
-                <p className="text-xs text-[#8d8d9e]">
-                  Found {searchResults.length} matching chapter
-                  {searchResults.length === 1 ? '' : 's'}
+                <p className="text-xs text-[var(--fg-muted)]">
+                  {searchResults.length}{' '}
+                  {searchResults.length === 1 ? 'matching chapter' : 'matching chapters'}
                 </p>
                 {searchResults.map((match) => {
                   const chObj = chapters.find((c) => c.id === match.chapterId);
@@ -470,15 +516,20 @@ export function BookDetailView({
                       key={match.chapterId}
                       type="button"
                       onClick={() => chObj && onOpenChapter(chObj)}
-                      className="w-full text-left rounded-xl bg-[#16161f] hover:bg-[#1e1e2b] border border-[#252534] p-4 transition cursor-pointer"
+                      className="w-full text-left rounded-lg bg-[var(--surface)] hover:bg-[var(--surface-elevated)] border border-[var(--border)] p-4 transition cursor-pointer flex items-start justify-between gap-4 group"
                     >
-                      <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                        <span className="text-[#a78bfa]">Ch. {match.chapterNumber}</span>
-                        <span>{match.title}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--fg)]">
+                          <span className="text-[var(--accent-link)] tabular-nums">
+                            Ch. {match.chapterNumber}
+                          </span>
+                          <span className="truncate">{match.title}</span>
+                        </div>
+                        <p className="mt-1.5 text-xs text-[var(--fg-secondary)] leading-relaxed">
+                          {match.snippet}
+                        </p>
                       </div>
-                      <p className="mt-1.5 text-xs text-[#a1a1b5] leading-relaxed">
-                        {match.snippet}
-                      </p>
+                      <ChevronRight className="w-4 h-4 text-[var(--fg-muted)] group-hover:text-[var(--fg)] shrink-0 mt-0.5" />
                     </button>
                   );
                 })}
@@ -491,9 +542,8 @@ export function BookDetailView({
         {activeTab === 'bookmarks' && (
           <div className="space-y-3">
             {bookmarks.length === 0 ? (
-              <div className="rounded-xl bg-[#15151c] border border-[#242432] p-10 text-center text-sm text-[#8d8d9e]">
-                No bookmarks or notes in this book yet. Click the bookmark icon while reading any
-                chapter to save one.
+              <div className="rounded-lg bg-[var(--surface)] border border-[var(--border)] p-10 text-center text-sm text-[var(--fg-muted)]">
+                Save bookmarks and notes while reading to jump back to key passages here.
               </div>
             ) : (
               bookmarks.map((bm) => {
@@ -501,7 +551,7 @@ export function BookDetailView({
                 return (
                   <div
                     key={bm.id}
-                    className="rounded-xl bg-[#16161f] border border-[#252534] p-4 flex items-start justify-between gap-4"
+                    className="rounded-lg bg-[var(--surface)] border border-[var(--border)] p-4 flex items-start justify-between gap-4"
                   >
                     <button
                       type="button"
@@ -509,30 +559,33 @@ export function BookDetailView({
                       className="text-left flex-1 min-w-0 cursor-pointer group"
                     >
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-[#a78bfa]">
+                        <span className="text-xs font-semibold text-[var(--accent-link)] tabular-nums">
                           Chapter {bm.chapterNumber}
                         </span>
-                        <span className="text-sm font-medium text-white group-hover:text-[#c4b5fd] truncate">
+                        <span className="text-sm font-medium text-[var(--fg)] group-hover:text-[var(--primary)] truncate transition">
                           {bm.chapterTitle}
                         </span>
                       </div>
                       {bm.excerpt && (
-                        <blockquote className="mt-2 pl-3 border-l-2 border-[#7c5cff]/50 text-xs italic text-[#a8a8bc]">
+                        <blockquote className="mt-2 rounded-md bg-[var(--surface-elevated)] px-3 py-2 text-xs italic text-[var(--fg-secondary)]">
                           &ldquo;{bm.excerpt}&rdquo;
                         </blockquote>
                       )}
                       {bm.note && (
-                        <p className="mt-2 text-xs text-[#d4d4e2] leading-relaxed">{bm.note}</p>
+                        <p className="mt-2 text-sm text-[var(--fg-secondary)] leading-relaxed">
+                          {bm.note}
+                        </p>
                       )}
-                      <p className="mt-2 text-[11px] text-[#75758a]">
-                        Saved {formatShortDate(bm.updatedAt || bm.createdAt)}
+                      <p className="mt-2 text-xs text-[var(--fg-muted)]">
+                        {formatShortDate(bm.updatedAt || bm.createdAt)}
                       </p>
                     </button>
                     <button
                       type="button"
                       onClick={() => onDeleteBookmark(bm.id)}
-                      className="p-1.5 rounded-lg text-[#7a7a90] hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                      className="p-2 rounded-md text-[var(--fg-muted)] hover:text-[var(--destructive)] hover:bg-[var(--destructive)]/10 transition cursor-pointer shrink-0"
                       title="Delete bookmark"
+                      aria-label="Delete bookmark"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -542,166 +595,205 @@ export function BookDetailView({
             )}
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Edit Metadata Modal */}
-      {editing && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-[#16161e] border border-[#2a2a3a] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[#242432]">
-              <h3 className="text-sm font-semibold text-white">Edit Book Details</h3>
-              <button
-                type="button"
-                onClick={() => setEditing(false)}
-                className="p-1 rounded-lg text-[#8d8d9e] hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-3.5 max-h-[75vh] overflow-y-auto">
-              <div className="flex items-center gap-4">
-                <div className="w-20 aspect-[2/3] rounded-lg overflow-hidden border border-[#2c2c3d] shrink-0">
-                  <BookCover
-                    title={editTitle}
-                    coverDataUrl={editCover}
-                    contentType={editType}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <input
-                    ref={coverInputRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (!f || f.size > 350 * 1024) return;
-                      const r = new FileReader();
-                      r.onload = () => typeof r.result === 'string' && setEditCover(r.result);
-                      r.readAsDataURL(f);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => coverInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#232332] hover:bg-[#2d2d40] px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
-                  >
-                    <ImagePlus className="w-3.5 h-3.5" />
-                    Upload Cover (&lt;350 KB)
-                  </button>
-                  {editCover && (
-                    <button
-                      type="button"
-                      onClick={() => setEditCover('')}
-                      className="block text-[11px] text-rose-300 hover:underline cursor-pointer"
-                    >
-                      Remove cover
-                    </button>
-                  )}
-                </div>
-              </div>
+      {/* Edit Metadata Native Dialog */}
+      <ModalDialog
+        open={editing}
+        onClose={() => setEditing(false)}
+        ariaLabelledBy="edit-book-title"
+        className="w-full max-w-lg"
+      >
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)]">
+          <h1 id="edit-book-title" className="text-base font-semibold text-[var(--fg)]">
+            Edit book details
+          </h1>
+          <button
+            type="button"
+            onClick={() => setEditing(false)}
+            aria-label="Close"
+            className="p-1 rounded-md text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
-              <div>
-                <label className="block text-xs text-[#9ca3af] mb-1">Title</label>
-                <input
-                  type="text"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  className="w-full rounded-lg bg-[#1d1d28] border border-[#2e2e40] px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-[#9ca3af] mb-1">Author</label>
-                  <input
-                    type="text"
-                    value={editAuthor}
-                    onChange={(e) => setEditAuthor(e.target.value)}
-                    className="w-full rounded-lg bg-[#1d1d28] border border-[#2e2e40] px-3 py-2 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-[#9ca3af] mb-1">Format</label>
-                  <select
-                    value={editType}
-                    onChange={(e) => setEditType(e.target.value as ContentType)}
-                    className="w-full rounded-lg bg-[#1d1d28] border border-[#2e2e40] px-3 py-2 text-sm text-white"
-                  >
-                    <option value="webnovel">Web Novel</option>
-                    <option value="ebook">Ebook</option>
-                    <option value="manga">Manga</option>
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs text-[#9ca3af] mb-1">Tags (comma-separated)</label>
-                <input
-                  type="text"
-                  value={editTags}
-                  onChange={(e) => setEditTags(e.target.value)}
-                  className="w-full rounded-lg bg-[#1d1d28] border border-[#2e2e40] px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[#9ca3af] mb-1">Synopsis</label>
-                <textarea
-                  rows={4}
-                  value={editSynopsis}
-                  onChange={(e) => setEditSynopsis(e.target.value)}
-                  className="w-full rounded-lg bg-[#1d1d28] border border-[#2e2e40] px-3 py-2 text-sm text-white resize-none"
-                />
-              </div>
+        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+          <div className="flex items-center gap-4">
+            <div className="w-20 aspect-[2/3] rounded-md overflow-hidden border border-[var(--border)] shrink-0">
+              <BookCover title={editTitle} coverDataUrl={editCover} contentType={editType} />
             </div>
-            <div className="flex justify-end gap-2.5 px-5 py-3.5 border-t border-[#242432] bg-[#121218]">
+            <div className="space-y-2">
+              <input
+                ref={coverInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  if (f.size > 350 * 1024) {
+                    setCoverError('Cover image must be under 350 KB.');
+                    return;
+                  }
+                  const r = new FileReader();
+                  r.onload = () => {
+                    if (typeof r.result === 'string') {
+                      setEditCover(r.result);
+                      setCoverError(null);
+                    }
+                  };
+                  r.readAsDataURL(f);
+                }}
+              />
               <button
                 type="button"
-                onClick={() => setEditing(false)}
-                className="rounded-lg px-4 py-2 text-xs font-medium text-[#b4b4c4] hover:text-white cursor-pointer"
+                onClick={() => coverInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] px-3 py-1.5 text-xs font-medium text-[var(--fg)] cursor-pointer"
               >
-                Cancel
+                <ImagePlus className="w-3.5 h-3.5" />
+                Upload cover
               </button>
-              <button
-                type="button"
-                onClick={handleSaveMeta}
-                disabled={savingMeta}
-                className="rounded-lg bg-[#7c5cff] hover:bg-[#6b48ff] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-              >
-                {savingMeta ? 'Saving…' : 'Save Changes'}
-              </button>
+              {editCover && (
+                <button
+                  type="button"
+                  onClick={() => setEditCover('')}
+                  className="block text-xs text-[var(--destructive)] hover:underline cursor-pointer"
+                >
+                  Remove cover
+                </button>
+              )}
+              {coverError && <p className="text-xs text-[var(--destructive)]">{coverError}</p>}
             </div>
           </div>
-        </div>
-      )}
 
-      {/* Delete Confirmation Modal */}
-      {confirmDelete && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-[#16161e] border border-[#2a2a3a] p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-semibold text-white">Delete &ldquo;{book.title}&rdquo;?</h3>
-            <p className="text-xs text-[#9ca3af] leading-relaxed">
-              This permanently removes the book, all {book.chapterCount} chapters, and its bookmarks.
-            </p>
-            <div className="flex justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(false)}
-                disabled={deleting}
-                className="rounded-lg px-4 py-2 text-xs font-medium text-[#b4b4c4] hover:text-white cursor-pointer"
+          <div>
+            <label htmlFor="edit-title" className="block text-xs font-medium text-[var(--fg-muted)] mb-1">
+              Title
+            </label>
+            <input
+              id="edit-title"
+              type="text"
+              autoFocus
+              value={editTitle}
+              onChange={(e) => setEditTitle(e.target.value)}
+              className="w-full rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none px-3 py-2 text-sm text-[var(--fg)]"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="edit-author" className="block text-xs font-medium text-[var(--fg-muted)] mb-1">
+                Author
+              </label>
+              <input
+                id="edit-author"
+                type="text"
+                value={editAuthor}
+                onChange={(e) => setEditAuthor(e.target.value)}
+                className="w-full rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none px-3 py-2 text-sm text-[var(--fg)]"
+              />
+            </div>
+            <div>
+              <label htmlFor="edit-format" className="block text-xs font-medium text-[var(--fg-muted)] mb-1">
+                Format
+              </label>
+              <select
+                id="edit-format"
+                value={editType}
+                onChange={(e) => setEditType(e.target.value as ContentType)}
+                className="w-full rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none px-3 py-2 text-sm text-[var(--fg)]"
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleDeleteBook}
-                disabled={deleting}
-                className="rounded-lg bg-rose-600 hover:bg-rose-500 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-              >
-                {deleting ? 'Deleting…' : 'Delete Book'}
-              </button>
+                <option value="webnovel">Web Novel</option>
+                <option value="ebook">Ebook</option>
+                <option value="manga">Manga</option>
+              </select>
             </div>
           </div>
+
+          <div>
+            <label htmlFor="edit-tags" className="block text-xs font-medium text-[var(--fg-muted)] mb-1">
+              Tags
+            </label>
+            <input
+              id="edit-tags"
+              type="text"
+              value={editTags}
+              onChange={(e) => setEditTags(e.target.value)}
+              placeholder="Fantasy, Action, Wuxia"
+              className="w-full rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none px-3 py-2 text-sm text-[var(--fg)]"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="edit-synopsis" className="block text-xs font-medium text-[var(--fg-muted)] mb-1">
+              Synopsis
+            </label>
+            <textarea
+              id="edit-synopsis"
+              rows={4}
+              value={editSynopsis}
+              onChange={(e) => setEditSynopsis(e.target.value)}
+              className="w-full rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none px-3 py-2 text-sm text-[var(--fg)] resize-none"
+            />
+          </div>
         </div>
-      )}
+
+        <div className="flex justify-end gap-2.5 px-5 py-3.5 border-t border-[var(--border)] bg-[var(--surface-subtle)]">
+          <button
+            type="button"
+            onClick={() => setEditing(false)}
+            className="rounded-md px-4 py-2 text-sm font-medium text-[var(--fg-secondary)] hover:text-[var(--fg)] cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveMeta}
+            disabled={savingMeta}
+            className="rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 px-4 py-2 text-sm font-semibold text-[var(--primary-fg)] cursor-pointer"
+          >
+            {savingMeta ? 'Saving…' : 'Save changes'}
+          </button>
+        </div>
+      </ModalDialog>
+
+      {/* Delete Confirmation Native Dialog (autofocus on Cancel) */}
+      <ModalDialog
+        open={confirmDelete}
+        onClose={() => !deleting && setConfirmDelete(false)}
+        ariaLabelledBy="delete-book-title"
+        allowBackdropDismiss={!deleting}
+        className="w-full max-w-sm"
+      >
+        <div className="p-6 space-y-4">
+          <h1 id="delete-book-title" className="text-base font-semibold text-[var(--fg)]">
+            Delete &ldquo;{book.title}&rdquo;?
+          </h1>
+          <p className="text-sm text-[var(--fg-muted)] leading-relaxed">
+            This permanently deletes the book, all {book.chapterCount} chapters, and its bookmarks.
+          </p>
+          <div className="flex justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              autoFocus
+              onClick={() => setConfirmDelete(false)}
+              disabled={deleting}
+              className="rounded-md border border-[var(--input-border)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] px-4 py-2 text-sm font-medium text-[var(--fg)] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteBook}
+              disabled={deleting}
+              className="rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 px-4 py-2 text-sm font-semibold text-[var(--primary-fg)] cursor-pointer"
+            >
+              {deleting ? 'Deleting…' : 'Delete book'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import type { ContentType } from '../types';
+import { CONTENT_TYPE_LABELS } from '../types';
 
 interface BookCoverProps {
   title: string;
@@ -8,12 +9,11 @@ interface BookCoverProps {
   className?: string;
 }
 
-const GRADIENTS = [
-  'from-[#2a1f4d] via-[#1b1630] to-[#111118]',
-  'from-[#1e2f4d] via-[#152035] to-[#0f131c]',
-  'from-[#3d1e32] via-[#261522] to-[#130f14]',
-  'from-[#1c3833] via-[#132421] to-[#0e1414]',
-  'from-[#3c2d1c] via-[#241c14] to-[#13110e]',
+const SURFACE_TONES = [
+  'bg-zinc-900',
+  'bg-stone-900',
+  'bg-neutral-900',
+  'bg-slate-900',
 ];
 
 function hashTitle(str: string): number {
@@ -42,23 +42,18 @@ export function BookCover({
     );
   }
 
-  const grad = GRADIENTS[hashTitle(title || 'Book') % GRADIENTS.length];
+  const tone = SURFACE_TONES[hashTitle(title || 'Book') % SURFACE_TONES.length];
 
   return (
     <div
-      className={`w-full h-full bg-gradient-to-br ${grad} p-4 flex flex-col justify-between select-none ${className}`}
+      className={`w-full h-full ${tone} p-3.5 flex flex-col justify-between select-none text-zinc-100 ${className}`}
     >
-      <div className="flex items-center justify-between">
-        <span className="text-[10px] uppercase tracking-widest font-semibold text-white/50">
-          {contentType === 'manga' ? 'Manga' : contentType === 'ebook' ? 'Ebook' : 'Novel'}
-        </span>
-        <span className="w-5 h-0.5 rounded-full bg-[#8b6cff]/60" />
-      </div>
+      <span className="text-[11px] font-medium text-zinc-400">
+        {contentType ? CONTENT_TYPE_LABELS[contentType] : 'Book'}
+      </span>
       <div>
-        <p className="text-sm font-bold text-white/95 leading-snug line-clamp-4">{title}</p>
-        {author && (
-          <p className="mt-1.5 text-[11px] text-white/55 truncate">{author}</p>
-        )}
+        <p className="text-sm font-semibold text-zinc-50 leading-snug line-clamp-4">{title}</p>
+        {author && <p className="mt-1.5 text-xs text-zinc-400 truncate">{author}</p>}
       </div>
     </div>
   );

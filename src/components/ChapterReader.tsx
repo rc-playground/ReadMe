@@ -1,18 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignJustify,
   AlignLeft,
   ArrowLeft,
+  ArrowUp,
   Bookmark as BookmarkIcon,
-  Calendar,
   ChevronLeft,
   ChevronRight,
-  Clock,
+  Eye,
+  EyeOff,
+  Home,
   List,
+  Minus,
   Pause,
-  Play,
+  Plus,
   RotateCcw,
-  Settings,
   Volume2,
   X,
 } from 'lucide-react';
@@ -25,6 +27,7 @@ import type {
   ReaderThemeId,
 } from '../types';
 import { DEFAULT_PREFERENCES, READER_THEMES, formatShortDate } from '../types';
+import { ModalDialog } from './ModalDialog';
 
 interface ChapterReaderProps {
   book: Book;
@@ -33,6 +36,7 @@ interface ChapterReaderProps {
   preferences: ReaderPreferences;
   chapterBookmark?: Bookmark | null;
   onBackToBook: () => void;
+  onGoHome: () => void;
   onSelectChapter: (chapter: Chapter) => void;
   onUpdatePreferences: (updates: Partial<ReaderPreferences>) => void;
   onSaveBookmark: (data: { excerpt: string; note: string }) => Promise<void>;
@@ -53,6 +57,7 @@ export function ChapterReader({
   preferences,
   chapterBookmark,
   onBackToBook,
+  onGoHome,
   onSelectChapter,
   onUpdatePreferences,
   onSaveBookmark,
@@ -62,6 +67,10 @@ export function ChapterReader({
   const [showSettings, setShowSettings] = useState(false);
   const [showBookmarkModal, setShowBookmarkModal] = useState(false);
   const [tocQuery, setTocQuery] = useState('');
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [dockHidden, setDockHidden] = useState(false);
+  const [scrollProgress, setScrollProgress] = useState(0);
+  const lastScrollY = useRef(0);
 
   // Bookmark form state
   const [excerpt, setExcerpt] = useState(chapterBookmark?.excerpt || '');
@@ -72,11 +81,12 @@ export function ChapterReader({
   const [mangaMode, setMangaMode] = useState<'strip' | 'single'>('strip');
   const [mangaPageIndex, setMangaPageIndex] = useState(0);
 
-  // Text-to-Speech (browser SpeechSynthesis)
+  // Text-to-Speech
   const [ttsPlaying, setTtsPlaying] = useState(false);
   const [ttsRate, setTtsRate] = useState(1.0);
 
   const theme = READER_THEMES[preferences.theme] || READER_THEMES.fenrir;
+  const isLightReader = preferences.theme === 'sepia' || preferences.theme === 'light';
 
   const currentIdx = useMemo(
     () => chapters.findIndex((c) => c.id === chapter.id),
@@ -94,9 +104,11 @@ export function ChapterReader({
       .filter(Boolean);
   }, [chapter.content, chapter.chapterType]);
 
-  // Reset scroll to top & stop TTS on chapter change
+  // Reset scroll & stop TTS on chapter change
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    setScrollProgress(0);
+    setChromeVisible(true);
     setMangaPageIndex(0);
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -104,13 +116,33 @@ export function ChapterReader({
     }
   }, [chapter.id]);
 
-  // Sync bookmark form when chapterBookmark changes
+  // Reading progress bar + auto-hide top bar on scroll down (Fenrir Realm behavior)
+  useEffect(() => {
+    const onScroll = () => {
+      const y = window.scrollY;
+      const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+      setScrollProgress(docHeight > 0 ? Math.min(100, Math.max(0, (y / docHeight) * 100)) : 0);
+
+      if (y < 80) {
+        setChromeVisible(true);
+      } else if (y > lastScrollY.current + 12 && !showSettings && !showToc) {
+        setChromeVisible(false);
+      } else if (y < lastScrollY.current - 12) {
+        setChromeVisible(true);
+      }
+      lastScrollY.current = y;
+    };
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [showSettings, showToc]);
+
   useEffect(() => {
     setExcerpt(chapterBookmark?.excerpt || '');
     setNote(chapterBookmark?.note || '');
   }, [chapterBookmark, chapter.id]);
 
-  // Keyboard shortcuts: Left / Right for chapter navigation, Escape to close drawers
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -119,7 +151,6 @@ export function ChapterReader({
       if (e.key === 'Escape') {
         setShowToc(false);
         setShowSettings(false);
-        setShowBookmarkModal(false);
       } else if (e.key === 'ArrowLeft' && prevChapter) {
         onSelectChapter(prevChapter);
       } else if (e.key === 'ArrowRight' && nextChapter) {
@@ -130,7 +161,6 @@ export function ChapterReader({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [prevChapter, nextChapter, onSelectChapter]);
 
-  // Cleanup TTS on unmount
   useEffect(() => {
     return () => {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -173,148 +203,134 @@ export function ChapterReader({
     );
   }, [chapters, tocQuery]);
 
+  const hoverSurface = isLightReader ? 'hover:bg-black/8' : 'hover:bg-white/10';
+  const subtlePillBg = isLightReader ? 'bg-black/6' : 'bg-white/8';
+
+  const clampStep = (val: number, delta: number, min: number, max: number, digits = 0) => {
+    const next = Math.min(max, Math.max(min, val + delta));
+    return digits > 0 ? Number(next.toFixed(digits)) : Math.round(next);
+  };
+
   return (
     <div
-      className="min-h-screen transition-colors duration-200"
+      className="min-h-screen transition-colors duration-200 pb-24"
       style={{ backgroundColor: theme.bg, color: theme.text }}
     >
-      {/* Slim Top Reader Bar */}
+      {/* Fenrir Realm 3px Crimson Reading Progress Bar */}
+      <div className="fixed top-0 inset-x-0 h-[3px] z-50 bg-transparent pointer-events-none">
+        <div
+          className="h-full bg-[#cf2925] transition-[width] duration-100"
+          style={{ width: `${scrollProgress}%` }}
+        />
+      </div>
+
+      {/* Minimal Auto-Hiding Top Reader Header */}
       <header
-        className="sticky top-0 z-30 backdrop-blur-md border-b transition-colors"
+        className={`fixed top-[3px] inset-x-0 z-30 border-b backdrop-blur-md transition-transform duration-200 ${
+          chromeVisible ? 'translate-y-0' : '-translate-y-[120%]'
+        }`}
         style={{
-          backgroundColor: `${theme.bg}e6`,
+          backgroundColor: `${theme.bg}e8`,
           borderColor: theme.border,
         }}
       >
         <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={onGoHome}
+              className={`p-2 rounded-md transition cursor-pointer shrink-0 ${hoverSurface}`}
+              title="Library"
+              aria-label="Library"
+            >
+              <Home className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={onBackToBook}
-              className="p-2 rounded-lg hover:bg-white/10 transition cursor-pointer shrink-0"
+              className={`p-2 rounded-md transition cursor-pointer shrink-0 ${hoverSurface}`}
               title="Back to book"
+              aria-label="Back to book"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <div className="min-w-0">
-              <p className="text-xs font-medium truncate" style={{ color: theme.muted }}>
+            <div className="min-w-0 pl-1">
+              <p className="text-xs truncate" style={{ color: theme.muted }}>
                 {book.title}
               </p>
-              <p className="text-xs font-semibold truncate">
-                Ch. {chapter.chapterNumber} / {chapters.length}
+              <p className="text-xs font-semibold truncate tabular-nums">
+                Chapter {chapter.chapterNumber} of {chapters.length}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {chapter.chapterType === 'text' &&
-              typeof window !== 'undefined' &&
-              'speechSynthesis' in window && (
-                <button
-                  type="button"
-                  onClick={toggleTts}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
-                    ttsPlaying ? 'bg-[#7c5cff] text-white' : 'hover:bg-white/10'
-                  }`}
-                  title="Listen to chapter"
-                >
-                  {ttsPlaying ? <Pause className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">{ttsPlaying ? 'Stop' : 'Listen'}</span>
-                </button>
-              )}
-
-            <button
-              type="button"
-              onClick={() => setShowBookmarkModal(true)}
-              className={`p-2 rounded-lg transition cursor-pointer ${
-                chapterBookmark ? 'text-[#a78bfa] bg-[#7c5cff]/15' : 'hover:bg-white/10'
-              }`}
-              title="Bookmark & Note"
-            >
-              <BookmarkIcon className={`w-4 h-4 ${chapterBookmark ? 'fill-current' : ''}`} />
-            </button>
-
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => {
                 setShowSettings(false);
                 setShowToc(true);
               }}
-              className="p-2 rounded-lg hover:bg-white/10 transition cursor-pointer"
-              title="Table of Contents"
+              className={`p-2 rounded-md transition cursor-pointer ${hoverSurface}`}
+              title="Chapters"
+              aria-label="Chapters"
             >
               <List className="w-4 h-4" />
             </button>
-
             <button
               type="button"
               onClick={() => {
-                setShowToc(false);
-                setShowSettings(true);
+                setDockHidden((v) => !v);
+                setShowSettings(false);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:bg-white/10 transition cursor-pointer"
-              title="Reader Settings"
+              className={`p-2 rounded-md transition cursor-pointer ${hoverSurface}`}
+              title={dockHidden ? 'Show floating dock' : 'Hide floating dock'}
+              aria-label={dockHidden ? 'Show floating dock' : 'Hide floating dock'}
             >
-              <Settings className="w-4 h-4" />
-              <span className="hidden sm:inline">Aa</span>
+              {dockHidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Reading Column (Matches Fenrir Realm screenshot aesthetic) */}
+      {/* Main Centered Reading Column */}
       <main
-        className="mx-auto px-5 sm:px-8 pt-12 pb-20"
+        className="mx-auto px-5 sm:px-8 pt-24 pb-12"
         style={{
           maxWidth: chapter.chapterType === 'images' ? '920px' : `${preferences.maxWidth}px`,
         }}
       >
-        {/* Centered Chapter Heading + Metadata Row */}
         <div className="text-center mb-12">
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight">
-            {chapter.title}
-          </h1>
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight">{chapter.title}</h1>
           <div
-            className="mt-3 flex items-center justify-center gap-3 text-xs"
+            className="mt-3 flex items-center justify-center gap-4 text-xs tabular-nums"
             style={{ color: theme.muted }}
           >
-            <span className="inline-flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5" />
-              {chapter.readTimeMinutes} min read
-            </span>
-            <span>·</span>
-            <span className="inline-flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5" />
-              {formatShortDate(chapter.addedAt)}
-            </span>
+            <span>{chapter.readTimeMinutes} min read</span>
+            <span>{formatShortDate(chapter.addedAt)}</span>
           </div>
         </div>
 
-        {/* Manga Reader Mode */}
         {chapter.chapterType === 'images' ? (
           <div className="space-y-6">
             <div className="flex items-center justify-center gap-2">
               <button
                 type="button"
                 onClick={() => setMangaMode('strip')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                  mangaMode === 'strip'
-                    ? 'bg-[#7c5cff] text-white'
-                    : 'bg-white/5 hover:bg-white/10'
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                  mangaMode === 'strip' ? 'bg-[#cf2925] text-[#fff1f2]' : subtlePillBg
                 }`}
               >
-                Vertical Strip ({chapter.pages.length} pages)
+                Vertical strip ({chapter.pages.length})
               </button>
               <button
                 type="button"
                 onClick={() => setMangaMode('single')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                  mangaMode === 'single'
-                    ? 'bg-[#7c5cff] text-white'
-                    : 'bg-white/5 hover:bg-white/10'
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                  mangaMode === 'single' ? 'bg-[#cf2925] text-[#fff1f2]' : subtlePillBg
                 }`}
               >
-                Single Page
+                Single page
               </button>
             </div>
 
@@ -336,23 +352,23 @@ export function ChapterReader({
                   <img
                     src={chapter.pages[mangaPageIndex]}
                     alt={`Page ${mangaPageIndex + 1}`}
-                    className="w-full max-w-3xl rounded-lg shadow-xl cursor-pointer"
+                    className="w-full max-w-3xl rounded-md cursor-pointer"
                     onClick={() =>
                       setMangaPageIndex((i) => Math.min(chapter.pages.length - 1, i + 1))
                     }
                   />
                 )}
-                <div className="flex items-center gap-4 text-xs">
+                <div className="flex items-center gap-4 text-xs tabular-nums">
                   <button
                     type="button"
                     disabled={mangaPageIndex === 0}
                     onClick={() => setMangaPageIndex((i) => Math.max(0, i - 1))}
-                    className="rounded-lg px-3 py-1.5 bg-white/10 disabled:opacity-40 cursor-pointer"
+                    className={`rounded-md px-3 py-1.5 disabled:opacity-40 cursor-pointer ${subtlePillBg}`}
                   >
-                    Prev Page
+                    Previous page
                   </button>
                   <span>
-                    Page {mangaPageIndex + 1} / {chapter.pages.length}
+                    Page {mangaPageIndex + 1} of {chapter.pages.length}
                   </span>
                   <button
                     type="button"
@@ -360,18 +376,17 @@ export function ChapterReader({
                     onClick={() =>
                       setMangaPageIndex((i) => Math.min(chapter.pages.length - 1, i + 1))
                     }
-                    className="rounded-lg px-3 py-1.5 bg-white/10 disabled:opacity-40 cursor-pointer"
+                    className={`rounded-md px-3 py-1.5 disabled:opacity-40 cursor-pointer ${subtlePillBg}`}
                   >
-                    Next Page
+                    Next page
                   </button>
                 </div>
               </div>
             )}
           </div>
         ) : (
-          /* Text Chapter Body */
           <article
-            className={`${FONT_CLASS_MAP[preferences.fontFamily] || 'font-reader-sans'}`}
+            className={FONT_CLASS_MAP[preferences.fontFamily] || 'font-reader-sans'}
             style={{
               fontSize: `${preferences.fontSize}px`,
               lineHeight: preferences.lineHeight,
@@ -390,8 +405,9 @@ export function ChapterReader({
           </article>
         )}
 
-        {/* Chapter-by-Chapter Navigation Footer (No Infinite Scroll) */}
+        {/* Post-Chapter Navigation Footer */}
         <nav
+          aria-label="Chapter navigation"
           className="mt-16 pt-8 border-t flex items-center justify-between gap-3"
           style={{ borderColor: theme.border }}
         >
@@ -399,38 +415,422 @@ export function ChapterReader({
             type="button"
             disabled={!prevChapter}
             onClick={() => prevChapter && onSelectChapter(prevChapter)}
-            className="inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium border transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-white/5"
+            className={`inline-flex items-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium border transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${hoverSurface}`}
             style={{ borderColor: theme.border }}
           >
             <ChevronLeft className="w-4 h-4" />
-            <span>Previous</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowToc(true)}
-            className="inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium border transition cursor-pointer hover:bg-white/5"
-            style={{ borderColor: theme.border, color: theme.muted }}
-          >
-            <List className="w-4 h-4" />
-            <span className="hidden sm:inline">Chapters</span>
+            <span>Previous chapter</span>
           </button>
 
           <button
             type="button"
             disabled={!nextChapter}
             onClick={() => nextChapter && onSelectChapter(nextChapter)}
-            className="inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold bg-[#7c5cff] hover:bg-[#6b48ff] text-white shadow-lg shadow-[#7c5cff]/20 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-2 rounded-md px-5 py-2.5 text-sm font-semibold bg-[#cf2925] hover:bg-[#b6221e] text-[#fff1f2] transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
           >
-            <span>Next Chapter</span>
+            <span>Next chapter</span>
             <ChevronRight className="w-4 h-4" />
           </button>
         </nav>
 
-        <p className="mt-4 text-center text-[11px]" style={{ color: theme.muted }}>
-          Tip: Use ← and → arrow keys to switch chapters
+        <p className="mt-4 text-center text-xs" style={{ color: theme.muted }}>
+          Use ← and → arrow keys to navigate between chapters
         </p>
       </main>
+
+      {/* Fenrir Realm Floating AA Settings Popover (anchored above dock) */}
+      {showSettings && !dockHidden && (
+        <div
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-2rem)] max-w-md rounded-xl border shadow-2xl p-5 space-y-5"
+          style={{
+            backgroundColor: theme.surface,
+            borderColor: theme.border,
+            color: theme.text,
+          }}
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Reader settings</h2>
+            <button
+              type="button"
+              onClick={() => setShowSettings(false)}
+              aria-label="Close reader settings"
+              className={`p-1 rounded-md cursor-pointer ${hoverSurface}`}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* 5 Theme Swatches */}
+          <div className="grid grid-cols-5 gap-2">
+            {(Object.keys(READER_THEMES) as ReaderThemeId[]).map((tid) => {
+              const t = READER_THEMES[tid];
+              const active = preferences.theme === tid;
+              return (
+                <button
+                  key={tid}
+                  type="button"
+                  onClick={() => onUpdatePreferences({ theme: tid })}
+                  className={`flex flex-col items-center gap-1.5 p-2 rounded-lg border text-xs transition cursor-pointer ${
+                    active ? 'border-[#cf2925]' : ''
+                  }`}
+                  style={{
+                    borderColor: active ? '#cf2925' : theme.border,
+                  }}
+                >
+                  <span
+                    className="w-6 h-6 rounded-full border border-white/20"
+                    style={{ backgroundColor: t.swatch }}
+                  />
+                  <span className="text-[11px] truncate w-full text-center">{t.name}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Font Family Select (body font in dropdown) */}
+          <div className="flex items-center justify-between gap-3">
+            <label htmlFor="reader-font-select" className="text-xs font-medium" style={{ color: theme.muted }}>
+              Font
+            </label>
+            <select
+              id="reader-font-select"
+              value={preferences.fontFamily}
+              onChange={(e) =>
+                onUpdatePreferences({ fontFamily: e.target.value as ReaderFontFamily })
+              }
+              className="rounded-md border px-2.5 py-1.5 text-xs font-reader-sans cursor-pointer focus:outline-none"
+              style={{
+                backgroundColor: theme.bg,
+                borderColor: theme.border,
+                color: theme.text,
+              }}
+            >
+              <option value="sans">Inter</option>
+              <option value="literata">Literata</option>
+              <option value="serif">Source Serif 4</option>
+              <option value="mono">JetBrains Mono</option>
+            </select>
+          </div>
+
+          {/* Fenrir Realm Stepper Controls */}
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            {/* Font size */}
+            <div className="space-y-1.5">
+              <span style={{ color: theme.muted }}>Font size</span>
+              <div
+                className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
+                style={{ borderColor: theme.border, backgroundColor: theme.bg }}
+              >
+                <button
+                  type="button"
+                  aria-label="Decrease font size"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      fontSize: clampStep(preferences.fontSize, -1, 14, 28),
+                    })
+                  }
+                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="font-medium">{preferences.fontSize}px</span>
+                <button
+                  type="button"
+                  aria-label="Increase font size"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      fontSize: clampStep(preferences.fontSize, 1, 14, 28),
+                    })
+                  }
+                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Line height */}
+            <div className="space-y-1.5">
+              <span style={{ color: theme.muted }}>Line height</span>
+              <div
+                className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
+                style={{ borderColor: theme.border, backgroundColor: theme.bg }}
+              >
+                <button
+                  type="button"
+                  aria-label="Decrease line height"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      lineHeight: clampStep(preferences.lineHeight, -0.05, 1.4, 2.2, 2),
+                    })
+                  }
+                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="font-medium">{preferences.lineHeight.toFixed(2)}</span>
+                <button
+                  type="button"
+                  aria-label="Increase line height"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      lineHeight: clampStep(preferences.lineHeight, 0.05, 1.4, 2.2, 2),
+                    })
+                  }
+                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Paragraph spacing */}
+            <div className="space-y-1.5">
+              <span style={{ color: theme.muted }}>Paragraph gap</span>
+              <div
+                className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
+                style={{ borderColor: theme.border, backgroundColor: theme.bg }}
+              >
+                <button
+                  type="button"
+                  aria-label="Decrease paragraph gap"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      paragraphSpacing: clampStep(preferences.paragraphSpacing, -0.1, 0.8, 2.2, 2),
+                    })
+                  }
+                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="font-medium">{preferences.paragraphSpacing.toFixed(1)}em</span>
+                <button
+                  type="button"
+                  aria-label="Increase paragraph gap"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      paragraphSpacing: clampStep(preferences.paragraphSpacing, 0.1, 0.8, 2.2, 2),
+                    })
+                  }
+                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Column width */}
+            <div className="space-y-1.5">
+              <span style={{ color: theme.muted }}>Text width</span>
+              <div
+                className="flex items-center justify-between rounded-md border px-1.5 py-1 tabular-nums"
+                style={{ borderColor: theme.border, backgroundColor: theme.bg }}
+              >
+                <button
+                  type="button"
+                  aria-label="Decrease text width"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      maxWidth: clampStep(preferences.maxWidth, -40, 560, 1040),
+                    })
+                  }
+                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="font-medium">{preferences.maxWidth}px</span>
+                <button
+                  type="button"
+                  aria-label="Increase text width"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      maxWidth: clampStep(preferences.maxWidth, 40, 560, 1040),
+                    })
+                  }
+                  className={`p-1 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Alignment + Audio speed */}
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="inline-flex rounded-md border p-0.5" style={{ borderColor: theme.border }}>
+              <button
+                type="button"
+                onClick={() => onUpdatePreferences({ textAlign: 'left' })}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                  preferences.textAlign === 'left' ? 'bg-[#cf2925] text-[#fff1f2]' : ''
+                }`}
+              >
+                <AlignLeft className="w-3.5 h-3.5" />
+                Left
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdatePreferences({ textAlign: 'justify' })}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                  preferences.textAlign === 'justify' ? 'bg-[#cf2925] text-[#fff1f2]' : ''
+                }`}
+              >
+                <AlignJustify className="w-3.5 h-3.5" />
+                Justify
+              </button>
+            </div>
+
+            {chapter.chapterType === 'text' && (
+              <div
+                className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs tabular-nums"
+                style={{ borderColor: theme.border }}
+              >
+                <span style={{ color: theme.muted }}>TTS</span>
+                <button
+                  type="button"
+                  aria-label="Decrease audio speed"
+                  onClick={() => setTtsRate((r) => clampStep(r, -0.1, 0.7, 2.0, 1))}
+                  className={`p-0.5 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span>{ttsRate.toFixed(1)}x</span>
+                <button
+                  type="button"
+                  aria-label="Increase audio speed"
+                  onClick={() => setTtsRate((r) => clampStep(r, 0.1, 0.7, 2.0, 1))}
+                  className={`p-0.5 rounded cursor-pointer ${hoverSurface}`}
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              onUpdatePreferences({
+                theme: DEFAULT_PREFERENCES.theme,
+                fontFamily: DEFAULT_PREFERENCES.fontFamily,
+                fontSize: DEFAULT_PREFERENCES.fontSize,
+                lineHeight: DEFAULT_PREFERENCES.lineHeight,
+                paragraphSpacing: DEFAULT_PREFERENCES.paragraphSpacing,
+                maxWidth: DEFAULT_PREFERENCES.maxWidth,
+                textAlign: DEFAULT_PREFERENCES.textAlign,
+              })
+            }
+            className={`w-full inline-flex items-center justify-center gap-2 rounded-md border py-2 text-xs font-medium transition cursor-pointer ${hoverSurface}`}
+            style={{ borderColor: theme.border }}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset to defaults
+          </button>
+        </div>
+      )}
+
+      {/* Fenrir Realm Floating Bottom Reader Dock */}
+      {!dockHidden && (
+        <div
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 rounded-full border px-2 py-1.5 shadow-xl backdrop-blur-md"
+          style={{
+            backgroundColor: `${theme.surface}f2`,
+            borderColor: theme.border,
+            color: theme.text,
+          }}
+          role="toolbar"
+          aria-label="Reader controls"
+        >
+          <button
+            type="button"
+            disabled={!prevChapter}
+            onClick={() => prevChapter && onSelectChapter(prevChapter)}
+            className={`w-9 h-9 rounded-full inline-flex items-center justify-center transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${hoverSurface}`}
+            title="Previous chapter"
+            aria-label="Previous chapter"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowSettings(false);
+              setShowToc(true);
+            }}
+            className={`w-9 h-9 rounded-full inline-flex items-center justify-center transition cursor-pointer ${hoverSurface}`}
+            title="Chapters"
+            aria-label="Chapters"
+          >
+            <List className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowToc(false);
+              setShowSettings((v) => !v);
+            }}
+            className={`h-9 px-3 rounded-full inline-flex items-center justify-center text-xs font-semibold transition cursor-pointer ${
+              showSettings ? 'bg-[#cf2925] text-[#fff1f2]' : hoverSurface
+            }`}
+            title="Reader settings"
+            aria-label="Reader settings"
+            aria-expanded={showSettings}
+          >
+            AA
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowBookmarkModal(true)}
+            className={`w-9 h-9 rounded-full inline-flex items-center justify-center transition cursor-pointer ${
+              chapterBookmark ? 'text-[#cf2925]' : hoverSurface
+            }`}
+            title="Bookmark chapter"
+            aria-label="Bookmark chapter"
+          >
+            <BookmarkIcon className={`w-4 h-4 ${chapterBookmark ? 'fill-current' : ''}`} />
+          </button>
+
+          {chapter.chapterType === 'text' &&
+            typeof window !== 'undefined' &&
+            'speechSynthesis' in window && (
+              <button
+                type="button"
+                onClick={toggleTts}
+                className={`w-9 h-9 rounded-full inline-flex items-center justify-center transition cursor-pointer ${
+                  ttsPlaying ? 'bg-[#cf2925] text-[#fff1f2]' : hoverSurface
+                }`}
+                title={ttsPlaying ? 'Stop audio' : 'Read aloud'}
+                aria-label={ttsPlaying ? 'Stop audio' : 'Read aloud'}
+              >
+                {ttsPlaying ? <Pause className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+            )}
+
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            className={`w-9 h-9 rounded-full inline-flex items-center justify-center transition cursor-pointer ${hoverSurface}`}
+            title="Scroll to top"
+            aria-label="Scroll to top"
+          >
+            <ArrowUp className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            disabled={!nextChapter}
+            onClick={() => nextChapter && onSelectChapter(nextChapter)}
+            className={`w-9 h-9 rounded-full inline-flex items-center justify-center transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${hoverSurface}`}
+            title="Next chapter"
+            aria-label="Next chapter"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Table of Contents Slide-Over Drawer */}
       {showToc && (
@@ -438,27 +838,26 @@ export function ChapterReader({
           className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex justify-end"
           onClick={(e) => e.target === e.currentTarget && setShowToc(false)}
         >
-          <div className="w-full max-w-sm bg-[#15151d] text-[#ececf1] border-l border-[#262635] h-full flex flex-col shadow-2xl">
-            <div className="px-5 py-4 border-b border-[#242432] flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold text-white">Table of Contents</h2>
-                <p className="text-[11px] text-[#8d8d9e]">{chapters.length} chapters</p>
-              </div>
+          <div className="w-full max-w-sm bg-[var(--surface)] text-[var(--fg)] border-l border-[var(--border)] h-full flex flex-col shadow-2xl">
+            <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Chapters ({chapters.length})</h2>
               <button
                 type="button"
                 onClick={() => setShowToc(false)}
-                className="p-1.5 rounded-lg text-[#8d8d9e] hover:text-white cursor-pointer"
+                aria-label="Close chapters"
+                className="p-1.5 rounded-md text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-3 border-b border-[#242432]">
+            <div className="p-3 border-b border-[var(--border)]">
               <input
-                type="text"
+                type="search"
                 value={tocQuery}
                 onChange={(e) => setTocQuery(e.target.value)}
                 placeholder="Filter chapters…"
-                className="w-full rounded-lg bg-[#1d1d28] border border-[#2d2d3f] focus:border-[#7c5cff] focus:outline-none px-3 py-1.5 text-xs text-white"
+                aria-label="Filter chapters"
+                className="w-full rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none px-3 py-1.5 text-xs text-[var(--fg)]"
               />
             </div>
             <div className="flex-1 overflow-y-auto p-2 space-y-1">
@@ -472,17 +871,19 @@ export function ChapterReader({
                       onSelectChapter(ch);
                       setShowToc(false);
                     }}
-                    className={`w-full text-left rounded-lg px-3 py-2.5 text-xs transition cursor-pointer flex items-center justify-between gap-2 ${
+                    className={`w-full text-left rounded-md px-3 py-2.5 text-xs transition cursor-pointer flex items-center justify-between gap-2 ${
                       active
-                        ? 'bg-[#7c5cff]/20 text-white border border-[#7c5cff]/45'
-                        : 'text-[#b8b8c8] hover:bg-[#1f1f2b] hover:text-white'
+                        ? 'bg-[var(--primary)]/15 text-[var(--fg)] border border-[var(--primary)]'
+                        : 'text-[var(--fg-secondary)] hover:bg-[var(--surface-elevated)] hover:text-[var(--fg)]'
                     }`}
                   >
                     <span className="truncate">
-                      <span className="text-[#7c7c92] mr-2">#{ch.chapterNumber}</span>
+                      <span className="text-[var(--fg-muted)] mr-2 tabular-nums">
+                        Ch. {ch.chapterNumber}
+                      </span>
                       {ch.title}
                     </span>
-                    <span className="text-[10px] text-[#7c7c92] shrink-0">
+                    <span className="text-[11px] text-[var(--fg-muted)] shrink-0 tabular-nums">
                       {ch.readTimeMinutes}m
                     </span>
                   </button>
@@ -493,326 +894,89 @@ export function ChapterReader({
         </div>
       )}
 
-      {/* Reader Settings Drawer ("All the Pizzazz") */}
-      {showSettings && (
-        <div
-          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex justify-end"
-          onClick={(e) => e.target === e.currentTarget && setShowSettings(false)}
-        >
-          <div className="w-full max-w-sm bg-[#15151d] text-[#ececf1] border-l border-[#262635] h-full flex flex-col shadow-2xl">
-            <div className="px-5 py-4 border-b border-[#242432] flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-white">Reader Appearance</h2>
-              <button
-                type="button"
-                onClick={() => setShowSettings(false)}
-                className="p-1.5 rounded-lg text-[#8d8d9e] hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-6">
-              {/* Theme Swatches */}
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-[#8d8d9e] mb-2.5">
-                  Theme
-                </label>
-                <div className="grid grid-cols-5 gap-2">
-                  {(Object.keys(READER_THEMES) as ReaderThemeId[]).map((tid) => {
-                    const t = READER_THEMES[tid];
-                    const active = preferences.theme === tid;
-                    return (
-                      <button
-                        key={tid}
-                        type="button"
-                        onClick={() => onUpdatePreferences({ theme: tid })}
-                        className={`flex flex-col items-center gap-1.5 p-2 rounded-xl border transition cursor-pointer ${
-                          active
-                            ? 'border-[#8b6cff] bg-[#7c5cff]/15'
-                            : 'border-[#272736] hover:border-[#3d3d54]'
-                        }`}
-                      >
-                        <span
-                          className="w-7 h-7 rounded-full border border-white/20 shadow-inner"
-                          style={{ backgroundColor: t.swatch }}
-                        />
-                        <span className="text-[10px] text-[#c4c4d4] truncate w-full text-center">
-                          {t.name.split(' ')[0]}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Font Family */}
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-[#8d8d9e] mb-2.5">
-                  Font Family
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      ['sans', 'Inter (Sans)', 'font-reader-sans'],
-                      ['literata', 'Literata', 'font-reader-literata'],
-                      ['serif', 'Merriweather', 'font-reader-serif'],
-                      ['mono', 'JetBrains Mono', 'font-reader-mono'],
-                    ] as const
-                  ).map(([id, label, cls]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => onUpdatePreferences({ fontFamily: id })}
-                      className={`px-3 py-2 rounded-xl border text-xs transition cursor-pointer ${cls} ${
-                        preferences.fontFamily === id
-                          ? 'border-[#8b6cff] bg-[#7c5cff]/15 text-white'
-                          : 'border-[#272736] text-[#b4b4c5] hover:text-white'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Font Size */}
-              <div>
-                <div className="flex justify-between text-xs mb-2">
-                  <span className="text-[#9ca3af] font-medium">Font Size</span>
-                  <span className="text-[#c4b5fd] font-semibold">{preferences.fontSize}px</span>
-                </div>
-                <input
-                  type="range"
-                  min={14}
-                  max={28}
-                  step={1}
-                  value={preferences.fontSize}
-                  onChange={(e) => onUpdatePreferences({ fontSize: Number(e.target.value) })}
-                  className="w-full accent-[#7c5cff] cursor-pointer"
-                />
-              </div>
-
-              {/* Line Height */}
-              <div>
-                <div className="flex justify-between text-xs mb-2">
-                  <span className="text-[#9ca3af] font-medium">Line Height</span>
-                  <span className="text-[#c4b5fd] font-semibold">
-                    {preferences.lineHeight.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={1.4}
-                  max={2.2}
-                  step={0.05}
-                  value={preferences.lineHeight}
-                  onChange={(e) => onUpdatePreferences({ lineHeight: Number(e.target.value) })}
-                  className="w-full accent-[#7c5cff] cursor-pointer"
-                />
-              </div>
-
-              {/* Paragraph Spacing */}
-              <div>
-                <div className="flex justify-between text-xs mb-2">
-                  <span className="text-[#9ca3af] font-medium">Paragraph Spacing</span>
-                  <span className="text-[#c4b5fd] font-semibold">
-                    {preferences.paragraphSpacing.toFixed(2)}em
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.8}
-                  max={2.2}
-                  step={0.1}
-                  value={preferences.paragraphSpacing}
-                  onChange={(e) =>
-                    onUpdatePreferences({ paragraphSpacing: Number(e.target.value) })
-                  }
-                  className="w-full accent-[#7c5cff] cursor-pointer"
-                />
-              </div>
-
-              {/* Column Width */}
-              <div>
-                <div className="flex justify-between text-xs mb-2">
-                  <span className="text-[#9ca3af] font-medium">Column Width</span>
-                  <span className="text-[#c4b5fd] font-semibold">{preferences.maxWidth}px</span>
-                </div>
-                <input
-                  type="range"
-                  min={560}
-                  max={1040}
-                  step={20}
-                  value={preferences.maxWidth}
-                  onChange={(e) => onUpdatePreferences({ maxWidth: Number(e.target.value) })}
-                  className="w-full accent-[#7c5cff] cursor-pointer"
-                />
-              </div>
-
-              {/* Text Alignment */}
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-[#8d8d9e] mb-2.5">
-                  Alignment
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onUpdatePreferences({ textAlign: 'left' })}
-                    className={`inline-flex items-center justify-center gap-2 py-2 rounded-xl border text-xs transition cursor-pointer ${
-                      preferences.textAlign === 'left'
-                        ? 'border-[#8b6cff] bg-[#7c5cff]/15 text-white'
-                        : 'border-[#272736] text-[#b4b4c5]'
-                    }`}
-                  >
-                    <AlignLeft className="w-3.5 h-3.5" />
-                    Left
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onUpdatePreferences({ textAlign: 'justify' })}
-                    className={`inline-flex items-center justify-center gap-2 py-2 rounded-xl border text-xs transition cursor-pointer ${
-                      preferences.textAlign === 'justify'
-                        ? 'border-[#8b6cff] bg-[#7c5cff]/15 text-white'
-                        : 'border-[#272736] text-[#b4b4c5]'
-                    }`}
-                  >
-                    <AlignJustify className="w-3.5 h-3.5" />
-                    Justify
-                  </button>
-                </div>
-              </div>
-
-              {/* TTS Speed */}
-              {chapter.chapterType === 'text' && (
-                <div>
-                  <div className="flex justify-between text-xs mb-2">
-                    <span className="text-[#9ca3af] font-medium">Audio Speed (TTS)</span>
-                    <span className="text-[#c4b5fd] font-semibold">{ttsRate.toFixed(1)}x</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.7}
-                    max={2.0}
-                    step={0.1}
-                    value={ttsRate}
-                    onChange={(e) => setTtsRate(Number(e.target.value))}
-                    className="w-full accent-[#7c5cff] cursor-pointer"
-                  />
-                  <button
-                    type="button"
-                    onClick={toggleTts}
-                    className="mt-2.5 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#222231] hover:bg-[#2b2b3d] py-2 text-xs font-medium text-white cursor-pointer"
-                  >
-                    {ttsPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                    {ttsPlaying ? 'Stop Reading Aloud' : 'Read Chapter Aloud'}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="p-4 border-t border-[#242432]">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdatePreferences({
-                    theme: DEFAULT_PREFERENCES.theme,
-                    fontFamily: DEFAULT_PREFERENCES.fontFamily,
-                    fontSize: DEFAULT_PREFERENCES.fontSize,
-                    lineHeight: DEFAULT_PREFERENCES.lineHeight,
-                    paragraphSpacing: DEFAULT_PREFERENCES.paragraphSpacing,
-                    maxWidth: DEFAULT_PREFERENCES.maxWidth,
-                    textAlign: DEFAULT_PREFERENCES.textAlign,
-                  })
-                }
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#1f1f2c] hover:bg-[#29293a] py-2.5 text-xs font-medium text-[#c4c4d4] cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset to Fenrir Default
-              </button>
-            </div>
+      {/* Bookmark Native Dialog */}
+      <ModalDialog
+        open={showBookmarkModal}
+        onClose={() => setShowBookmarkModal(false)}
+        ariaLabelledBy="bookmark-modal-title"
+        className="w-full max-w-md"
+      >
+        <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
+          <h1 id="bookmark-modal-title" className="text-base font-semibold text-[var(--fg)]">
+            Bookmark Chapter {chapter.chapterNumber}
+          </h1>
+          <button
+            type="button"
+            onClick={() => setShowBookmarkModal(false)}
+            aria-label="Close"
+            className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-5 space-y-4">
+          <div>
+            <label htmlFor="bm-excerpt" className="block text-xs font-medium text-[var(--fg-muted)] mb-1">
+              Quote
+            </label>
+            <textarea
+              id="bm-excerpt"
+              rows={2}
+              value={excerpt}
+              onChange={(e) => setExcerpt(e.target.value)}
+              placeholder="Paste a passage from this chapter…"
+              className="w-full rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none px-3 py-2 text-sm text-[var(--fg)] resize-none"
+            />
+          </div>
+          <div>
+            <label htmlFor="bm-note" className="block text-xs font-medium text-[var(--fg-muted)] mb-1">
+              Note
+            </label>
+            <textarea
+              id="bm-note"
+              rows={3}
+              autoFocus
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Write a note…"
+              className="w-full rounded-md bg-[var(--surface-elevated)] border border-[var(--input-border)] focus:border-[var(--primary)] focus:outline-none px-3 py-2 text-sm text-[var(--fg)] resize-none"
+            />
           </div>
         </div>
-      )}
-
-      {/* Bookmark & Note Modal */}
-      {showBookmarkModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={(e) => e.target === e.currentTarget && setShowBookmarkModal(false)}
-        >
-          <div className="w-full max-w-md rounded-2xl bg-[#16161e] text-[#ececf1] border border-[#2a2a3a] shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#242432] flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">
-                Bookmark — Chapter {chapter.chapterNumber}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowBookmarkModal(false)}
-                className="p-1 text-[#8d8d9e] hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-3.5">
-              <div>
-                <label className="block text-xs text-[#9ca3af] mb-1">
-                  Quote / Excerpt (optional)
-                </label>
-                <textarea
-                  rows={2}
-                  value={excerpt}
-                  onChange={(e) => setExcerpt(e.target.value)}
-                  placeholder="Paste a memorable line from this chapter…"
-                  className="w-full rounded-lg bg-[#1d1d28] border border-[#2e2e40] px-3 py-2 text-xs text-white resize-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[#9ca3af] mb-1">Personal Note</label>
-                <textarea
-                  rows={3}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="Character notes, theories, reminders…"
-                  className="w-full rounded-lg bg-[#1d1d28] border border-[#2e2e40] px-3 py-2 text-xs text-white resize-none"
-                />
-              </div>
-            </div>
-            <div className="px-5 py-3.5 border-t border-[#242432] bg-[#121218] flex items-center justify-between">
-              {chapterBookmark ? (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onDeleteBookmark(chapterBookmark.id);
-                    setShowBookmarkModal(false);
-                  }}
-                  className="text-xs text-rose-400 hover:underline cursor-pointer"
-                >
-                  Remove Bookmark
-                </button>
-              ) : (
-                <span />
-              )}
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowBookmarkModal(false)}
-                  className="rounded-lg px-3.5 py-2 text-xs text-[#b4b4c4] hover:text-white cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveBookmark}
-                  disabled={savingBookmark}
-                  className="rounded-lg bg-[#7c5cff] hover:bg-[#6b48ff] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-                >
-                  {savingBookmark ? 'Saving…' : 'Save Bookmark'}
-                </button>
-              </div>
-            </div>
+        <div className="px-5 py-3.5 border-t border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-between">
+          {chapterBookmark ? (
+            <button
+              type="button"
+              onClick={async () => {
+                await onDeleteBookmark(chapterBookmark.id);
+                setShowBookmarkModal(false);
+              }}
+              className="text-xs font-medium text-[var(--destructive)] hover:underline cursor-pointer"
+            >
+              Delete bookmark
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setShowBookmarkModal(false)}
+              className="rounded-md px-3.5 py-2 text-sm font-medium text-[var(--fg-secondary)] hover:text-[var(--fg)] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveBookmark}
+              disabled={savingBookmark}
+              className="rounded-md bg-[var(--primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 px-4 py-2 text-sm font-semibold text-[var(--primary-fg)] cursor-pointer"
+            >
+              {savingBookmark ? 'Saving…' : 'Save bookmark'}
+            </button>
           </div>
         </div>
-      )}
+      </ModalDialog>
     </div>
   );
 }

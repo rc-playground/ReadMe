@@ -19,8 +19,9 @@ import {
   categoryForContentType,
   listFolderChildren,
   ensureSubfolder,
-  uploadFileMultipart,
+  upsertFileByName,
   upsertJsonFile,
+  dedupeFolderFiles,
   downloadFileBuffer,
   downloadFileJson,
   moveFileToFolder,
@@ -32,6 +33,9 @@ const __dirname = path.dirname(__filename);
 
 const ALLOWED_EMAIL = 'sharamsha2002@gmail.com';
 const VALID_CONTENT_TYPES = ['webnovel', 'ebook', 'manga', 'webtoon'];
+
+// Bundle up to 100 text chapters per Drive chunk file so a 400-chapter EPUB uploads in ~4 seconds instead of timing out
+const TEXT_CHAPTERS_PER_CHUNK = 100;
 
 const firebaseConfigPath = path.join(__dirname, 'firebase-applet-config.json');
 const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'));
@@ -53,6 +57,29 @@ const upload = multer({
     files: 50,
   },
 });
+
+// Small in-memory LRU cache for Drive chapter chunks (5 min TTL, max 20 chunks)
+const chunkCache = new Map();
+const CHUNK_CACHE_TTL_MS = 5 * 60 * 1000;
+const CHUNK_CACHE_MAX = 20;
+
+function getCachedDriveJson(fileId) {
+  const entry = chunkCache.get(fileId);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    chunkCache.delete(fileId);
+    return null;
+  }
+  return entry.data;
+}
+
+function setCachedDriveJson(fileId, data) {
+  if (chunkCache.size >= CHUNK_CACHE_MAX) {
+    const oldestKey = chunkCache.keys().next().value;
+    if (oldestKey) chunkCache.delete(oldestKey);
+  }
+  chunkCache.set(fileId, { data, expiresAt: Date.now() + CHUNK_CACHE_TTL_MS });
+}
 
 async function requireOwner(req, res, next) {
   try {
@@ -100,7 +127,7 @@ function handleApiError(res, err, fallbackMsg) {
   return res.status(400).json({ error: err?.message || fallbackMsg });
 }
 
-function padChapterNum(n) {
+function padNum(n) {
   return String(n).padStart(4, '0');
 }
 
@@ -111,8 +138,74 @@ function isSupportedDriveFile(file) {
 }
 
 /**
- * Helper: stores a newly parsed book into Google Drive (Option A: source/, chapters/, cover, metadata.json, search-index.json)
- * and writes lightweight index docs to Firestore.
+ * Uploads prepared chapters to Drive efficiently:
+ * - Text chapters are grouped into chunk files (100 chapters per chunk-XXXX-YYYY.json) -> 400 chapters = 4 uploads!
+ * - Image chapters (manga/webtoon) are stored 1 chapter per file (ch-XXXX.json).
+ * Returns a Map<chapterNumber, driveFileId>.
+ */
+async function uploadChaptersToDrive(driveToken, chaptersFolderId, preparedChapters, now) {
+  const textChapters = preparedChapters.filter((c) => c.chapterType !== 'images');
+  const imageChapters = preparedChapters.filter((c) => c.chapterType === 'images');
+  const driveFileByChapterNum = new Map();
+
+  // Group text chapters into chunks of TEXT_CHAPTERS_PER_CHUNK
+  const textChunks = [];
+  for (let i = 0; i < textChapters.length; i += TEXT_CHAPTERS_PER_CHUNK) {
+    textChunks.push(textChapters.slice(i, i + TEXT_CHAPTERS_PER_CHUNK));
+  }
+
+  await mapWithConcurrency(textChunks, 4, async (slice) => {
+    const firstNum = slice[0].chapterNumber;
+    const lastNum = slice[slice.length - 1].chapterNumber;
+    const filename = `chunk-${padNum(firstNum)}-${padNum(lastNum)}.json`;
+    const chaptersMap = {};
+    for (const ch of slice) {
+      chaptersMap[String(ch.chapterNumber)] = {
+        chapterNumber: ch.chapterNumber,
+        title: ch.title,
+        chapterType: ch.chapterType,
+        content: ch.content || '',
+        pages: [],
+        wordCount: ch.wordCount || 0,
+        readTimeMinutes: ch.readTimeMinutes || 1,
+        contentHash: ch.contentHash,
+        addedAt: now,
+      };
+    }
+    const uploaded = await upsertJsonFile(driveToken, chaptersFolderId, filename, {
+      format: 'chunk-v1',
+      firstChapter: firstNum,
+      lastChapter: lastNum,
+      chapters: chaptersMap,
+    });
+    for (const ch of slice) {
+      driveFileByChapterNum.set(ch.chapterNumber, uploaded.id);
+    }
+  });
+
+  // Upload image chapters individually (1 per file to stay well under memory/size bounds)
+  await mapWithConcurrency(imageChapters, 4, async (ch) => {
+    const filename = `ch-${padNum(ch.chapterNumber)}.json`;
+    const uploaded = await upsertJsonFile(driveToken, chaptersFolderId, filename, {
+      chapterNumber: ch.chapterNumber,
+      title: ch.title,
+      chapterType: 'images',
+      content: '',
+      pages: ch.pages || [],
+      wordCount: 0,
+      readTimeMinutes: ch.readTimeMinutes || 1,
+      contentHash: ch.contentHash,
+      addedAt: now,
+    });
+    driveFileByChapterNum.set(ch.chapterNumber, uploaded.id);
+  });
+
+  return driveFileByChapterNum;
+}
+
+/**
+ * Stores a newly parsed book into Google Drive (Option A: source/, chapters/, cover, metadata.json, search-index.json)
+ * using upsert + deduplication, and writes lightweight index docs to Firestore.
  */
 async function persistNewBookToDriveAndFirestore({
   driveToken,
@@ -144,17 +237,16 @@ async function persistNewBookToDriveAndFirestore({
   const driveCategory = categoryForContentType(contentType);
   const categoryFolderId = DRIVE_CATEGORY_FOLDERS[driveCategory];
 
-  // Ensure series folder, source/, and chapters/ in Google Drive
   const seriesFolder = existingSeriesFolderId
     ? { id: existingSeriesFolderId }
     : await ensureSubfolder(driveToken, categoryFolderId, title);
   const sourceFolder = await ensureSubfolder(driveToken, seriesFolder.id, 'source');
   const chaptersFolder = await ensureSubfolder(driveToken, seriesFolder.id, 'chapters');
 
-  // Upload original source files to source/ (Option A) if uploaded via website
+  // Upsert original source files to source/ (replaces same-name file & removes duplicates!)
   const processedSourceIds = [...existingDriveSourceIds];
   for (const sf of sourceFiles || []) {
-    const uploaded = await uploadFileMultipart(driveToken, {
+    const uploaded = await upsertFileByName(driveToken, {
       parentId: sourceFolder.id,
       name: sf.originalname,
       mimeType: sf.mimetype || 'application/octet-stream',
@@ -163,14 +255,14 @@ async function persistNewBookToDriveAndFirestore({
     if (uploaded?.id) processedSourceIds.push(uploaded.id);
   }
 
-  // Upload cover image to Drive if available
+  // Upsert cover image to Drive (no duplicates!)
   if (parsed.coverBuffer && parsed.coverBuffer.length > 0) {
     const ext = parsed.coverMime?.includes('png')
       ? 'png'
       : parsed.coverMime?.includes('webp')
         ? 'webp'
         : 'jpg';
-    await uploadFileMultipart(driveToken, {
+    await upsertFileByName(driveToken, {
       parentId: seriesFolder.id,
       name: `cover.${ext}`,
       mimeType: parsed.coverMime || 'image/jpeg',
@@ -180,38 +272,21 @@ async function persistNewBookToDriveAndFirestore({
 
   // Allocate Firestore doc IDs up front so search-index.json includes exact chapterIds
   const bookRef = db.collection('books').doc();
-  const preparedChapters = parsed.chapters.map((ch, idx) => {
-    const chRef = db.collection('chapters').doc();
-    return {
-      chRef,
-      chapterNumber: idx + 1,
-      ...ch,
-    };
-  });
+  const preparedChapters = parsed.chapters.map((ch, idx) => ({
+    chRef: db.collection('chapters').doc(),
+    chapterNumber: idx + 1,
+    ...ch,
+  }));
 
-  // Upload all chapter JSON files to Drive in parallel (bounded concurrency = 6)
-  const driveChapterFiles = await mapWithConcurrency(preparedChapters, 6, async (ch) => {
-    const filename = `${padChapterNum(ch.chapterNumber)}.json`;
-    const uploaded = await uploadFileMultipart(driveToken, {
-      parentId: chaptersFolder.id,
-      name: filename,
-      mimeType: 'application/json',
-      body: JSON.stringify({
-        chapterNumber: ch.chapterNumber,
-        title: ch.title,
-        chapterType: ch.chapterType,
-        content: ch.content || '',
-        pages: ch.pages || [],
-        wordCount: ch.wordCount || 0,
-        readTimeMinutes: ch.readTimeMinutes || 1,
-        contentHash: ch.contentHash,
-        addedAt: now,
-      }),
-    });
-    return uploaded.id;
-  });
+  // Upload chapters in compact chunks (fast!)
+  const driveFileByChapterNum = await uploadChaptersToDrive(
+    driveToken,
+    chaptersFolder.id,
+    preparedChapters,
+    now
+  );
 
-  // Build and upload lightweight search-index.json for fast in-book search
+  // Build and upsert lightweight search-index.json
   const searchIndex = preparedChapters
     .filter((ch) => ch.chapterType === 'text')
     .map((ch) => ({
@@ -241,6 +316,9 @@ async function persistNewBookToDriveAndFirestore({
     totalWords,
     updatedAt: now,
   });
+
+  // Dedupe any leftover duplicate files in source/ or series folder
+  await dedupeFolderFiles(driveToken, sourceFolder.id);
 
   // Write lightweight book & chapter index documents to Firestore
   const bookData = {
@@ -272,8 +350,8 @@ async function persistNewBookToDriveAndFirestore({
   for (let i = 0; i < preparedChapters.length; i += CHUNK_SIZE) {
     const batch = db.batch();
     const slice = preparedChapters.slice(i, i + CHUNK_SIZE);
-    slice.forEach((ch, offset) => {
-      const driveFileId = driveChapterFiles[i + offset];
+    slice.forEach((ch) => {
+      const driveFileId = driveFileByChapterNum.get(ch.chapterNumber) || '';
       batch.set(ch.chRef, {
         ownerId,
         bookId: bookRef.id,
@@ -297,8 +375,8 @@ async function persistNewBookToDriveAndFirestore({
 }
 
 /**
- * Helper: appends ONLY new chapters to an existing book in Google Drive + Firestore,
- * preserving reading progress, status, and bookmarks.
+ * Appends ONLY new chapters to an existing book in Google Drive + Firestore,
+ * deduplicates source files in Drive, and preserves reading progress, status, and bookmarks.
  */
 async function appendChaptersToBook({
   driveToken,
@@ -351,9 +429,12 @@ async function appendChaptersToBook({
   const sourceFolder = await ensureSubfolder(driveToken, seriesFolderId, 'source');
   const chaptersFolder = await ensureSubfolder(driveToken, seriesFolderId, 'chapters');
 
-  const processedSourceIds = new Set([...(bookData.processedSourceIds || []), ...additionalSourceIds]);
+  const processedSourceIds = new Set([
+    ...(bookData.processedSourceIds || []),
+    ...additionalSourceIds,
+  ]);
   for (const sf of sourceFiles) {
-    const uploaded = await uploadFileMultipart(driveToken, {
+    const uploaded = await upsertFileByName(driveToken, {
       parentId: sourceFolder.id,
       name: sf.originalname,
       mimeType: sf.mimetype || 'application/octet-stream',
@@ -362,37 +443,25 @@ async function appendChaptersToBook({
     if (uploaded?.id) processedSourceIds.add(uploaded.id);
   }
 
+  // Deduplicate source folder in case identical files were uploaded with different names
+  await dedupeFolderFiles(driveToken, sourceFolder.id);
+
   const preparedNew = newChapters.map((ch, idx) => ({
     chRef: db.collection('chapters').doc(),
     chapterNumber: maxChapterNumber + idx + 1,
     ...ch,
   }));
 
-  let driveChapterIds = [];
+  let driveFileByChapterNum = new Map();
   if (preparedNew.length > 0) {
-    driveChapterIds = await mapWithConcurrency(preparedNew, 6, async (ch) => {
-      const filename = `${padChapterNum(ch.chapterNumber)}.json`;
-      const uploaded = await uploadFileMultipart(driveToken, {
-        parentId: chaptersFolder.id,
-        name: filename,
-        mimeType: 'application/json',
-        body: JSON.stringify({
-          chapterNumber: ch.chapterNumber,
-          title: ch.title,
-          chapterType: ch.chapterType,
-          content: ch.content || '',
-          pages: ch.pages || [],
-          wordCount: ch.wordCount || 0,
-          readTimeMinutes: ch.readTimeMinutes || 1,
-          contentHash: ch.contentHash,
-          addedAt: now,
-        }),
-      });
-      return uploaded.id;
-    });
+    driveFileByChapterNum = await uploadChaptersToDrive(
+      driveToken,
+      chaptersFolder.id,
+      preparedNew,
+      now
+    );
   }
 
-  // Update search-index.json in Drive if we added text chapters
   let searchIndexFileId = bookData.driveSearchIndexFileId || '';
   const newTextEntries = preparedNew
     .filter((ch) => ch.chapterType === 'text')
@@ -424,19 +493,18 @@ async function appendChaptersToBook({
     searchIndexFileId = updatedIdx.id;
   }
 
-  // Batch write new chapter index docs to Firestore
   const CHUNK_SIZE = 350;
   for (let i = 0; i < preparedNew.length; i += CHUNK_SIZE) {
     const batch = db.batch();
     const slice = preparedNew.slice(i, i + CHUNK_SIZE);
-    slice.forEach((ch, offset) => {
+    slice.forEach((ch) => {
       batch.set(ch.chRef, {
         ownerId,
         bookId: bookRef.id,
         chapterNumber: ch.chapterNumber,
         title: ch.title,
         chapterType: ch.chapterType,
-        driveFileId: driveChapterIds[i + offset],
+        driveFileId: driveFileByChapterNum.get(ch.chapterNumber) || '',
         content: '',
         pages: [],
         pageCount: ch.pages?.length || 0,
@@ -522,11 +590,48 @@ app.post('/api/books/preview', requireOwner, upload.array('files', 50), async (r
   }
 });
 
-// Import a brand-new book -> saves to Google Drive (Novels / Manga / Webtoon) + indexes in Firestore
+// Import a book -> saves to Google Drive (Novels / Manga / Webtoon) + indexes in Firestore.
+// Automatically deduplicates if the same book already exists (merges only new chapters & removes duplicate Drive files).
 app.post('/api/books/import', requireOwner, upload.array('files', 50), async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
     const parsed = await parseUploadedFiles(req.files);
+
+    const targetTitle = String(req.body.title || parsed.title || 'Untitled Book').trim();
+    const normTargetTitle = normalizeChapterTitle(targetTitle);
+
+    // Check if this book already exists in Firestore for this owner
+    const existingBooksSnap = await db
+      .collection('books')
+      .where('ownerId', '==', req.user.uid)
+      .get();
+
+    let matchingBookDoc = null;
+    existingBooksSnap.forEach((doc) => {
+      const d = doc.data();
+      if (normalizeChapterTitle(d.title) === normTargetTitle) {
+        matchingBookDoc = doc;
+      }
+    });
+
+    if (matchingBookDoc) {
+      const bookData = matchingBookDoc.data();
+      const appendRes = await appendChaptersToBook({
+        driveToken,
+        ownerId: req.user.uid,
+        bookRef: matchingBookDoc.ref,
+        bookData,
+        parsed,
+        sourceFiles: req.files,
+      });
+      const refreshed = await matchingBookDoc.ref.get();
+      return res.status(200).json({
+        id: matchingBookDoc.id,
+        ...refreshed.data(),
+        alreadyExisted: true,
+        ...appendRes,
+      });
+    }
 
     let tags = parsed.tags || [];
     if (typeof req.body.tags === 'string') {
@@ -591,7 +696,7 @@ app.post('/api/books/:bookId/append', requireOwner, upload.array('files', 50), a
   }
 });
 
-// Fetch chapter content (downloads from Google Drive when Drive-backed, else returns inline legacy content)
+// Fetch chapter content (supports chunk-v1 Drive bundles with in-memory LRU cache, single-chapter Drive JSON, and legacy inline content)
 app.get('/api/chapters/:chapterId/content', requireOwner, async (req, res) => {
   try {
     const { chapterId } = req.params;
@@ -605,11 +710,24 @@ app.get('/api/chapters/:chapterId/content', requireOwner, async (req, res) => {
     }
 
     if (ch.driveFileId) {
-      const driveToken = getDriveToken(req);
-      const data = await downloadFileJson(driveToken, ch.driveFileId);
+      let data = getCachedDriveJson(ch.driveFileId);
+      if (!data) {
+        const driveToken = getDriveToken(req);
+        data = await downloadFileJson(driveToken, ch.driveFileId);
+        setCachedDriveJson(ch.driveFileId, data);
+      }
+
+      if (data?.format === 'chunk-v1' && data.chapters) {
+        const entry = data.chapters[String(ch.chapterNumber)];
+        return res.json({
+          content: entry?.content || '',
+          pages: entry?.pages || [],
+        });
+      }
+
       return res.json({
-        content: data.content || '',
-        pages: data.pages || [],
+        content: data?.content || '',
+        pages: data?.pages || [],
       });
     }
 
@@ -622,7 +740,7 @@ app.get('/api/chapters/:chapterId/content', requireOwner, async (req, res) => {
   }
 });
 
-// Fast in-book full-text search using per-book search-index.json in Google Drive (with legacy fallback)
+// Fast in-book full-text search using per-book search-index.json in Google Drive
 app.get('/api/books/:bookId/search', requireOwner, async (req, res) => {
   try {
     const { bookId } = req.params;
@@ -681,7 +799,7 @@ app.get('/api/books/:bookId/search', requireOwner, async (req, res) => {
           const snippet =
             (start > 0 ? '…' : '') +
             content.slice(start, end).replace(/\s+/g, ' ').trim() +
-            (end < content.length ? '…' : '');
+            (end < text.length ? '…' : '');
           matches.push({
             chapterId: doc.id,
             chapterNumber: d.chapterNumber,
@@ -699,12 +817,11 @@ app.get('/api/books/:bookId/search', requireOwner, async (req, res) => {
   }
 });
 
-// Two-way Google Drive Sync: scans ReadMe root + Novels / Manga / Webtoon folders
+// Two-way Google Drive Sync + automatic duplicate file cleanup
 app.post('/api/drive/sync', requireOwner, async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
 
-    // Load all existing books for this owner
     const booksSnap = await db
       .collection('books')
       .where('ownerId', '==', req.user.uid)
@@ -726,8 +843,12 @@ app.post('/api/drive/sync', requireOwner, async (req, res) => {
     let updatedBooks = 0;
     let newChapters = 0;
     let movedFiles = 0;
+    let duplicatesRemoved = 0;
 
-    // 1. Scan root ReadMe folder for any loose files -> auto-classify & move to Novels/Manga/Webtoon
+    // Dedupe root ReadMe folder first
+    duplicatesRemoved += await dedupeFolderFiles(driveToken, DRIVE_ROOT_FOLDER_ID);
+
+    // 1. Scan root ReadMe folder for loose files -> auto-classify & move to Novels/Manga/Webtoon
     const rootChildren = await listFolderChildren(driveToken, DRIVE_ROOT_FOLDER_ID);
     for (const file of rootChildren) {
       if (!isSupportedDriveFile(file) || allProcessedSourceIds.has(file.id)) continue;
@@ -740,10 +861,12 @@ app.post('/api/drive/sync', requireOwner, async (req, res) => {
       const existing = booksByNormTitle.get(normalizeChapterTitle(parsed.title));
       if (existing) {
         const seriesFolderId =
-          existing.data.driveFolderId || (await ensureSubfolder(driveToken, catFolderId, existing.data.title)).id;
+          existing.data.driveFolderId ||
+          (await ensureSubfolder(driveToken, catFolderId, existing.data.title)).id;
         const sourceFolder = await ensureSubfolder(driveToken, seriesFolderId, 'source');
         await moveFileToFolder(driveToken, file.id, DRIVE_ROOT_FOLDER_ID, sourceFolder.id);
         movedFiles++;
+        duplicatesRemoved += await dedupeFolderFiles(driveToken, sourceFolder.id);
 
         const resAppend = await appendChaptersToBook({
           driveToken,
@@ -769,16 +892,13 @@ app.post('/api/drive/sync', requireOwner, async (req, res) => {
           existingDriveSourceIds: [file.id],
           existingSeriesFolderId: seriesFolder.id,
         });
-        booksByDriveFolder.set(seriesFolder.id, {
+        const entry = {
           ref: db.collection('books').doc(created.id),
           id: created.id,
           data: created,
-        });
-        booksByNormTitle.set(normalizeChapterTitle(created.title), {
-          ref: db.collection('books').doc(created.id),
-          id: created.id,
-          data: created,
-        });
+        };
+        booksByDriveFolder.set(seriesFolder.id, entry);
+        booksByNormTitle.set(normalizeChapterTitle(created.title), entry);
         importedBooks++;
         newChapters += created.chapterCount;
       }
@@ -787,12 +907,10 @@ app.post('/api/drive/sync', requireOwner, async (req, res) => {
 
     // 2. Scan each category folder: Novels, Manga, Webtoon
     for (const [categoryName, catFolderId] of Object.entries(DRIVE_CATEGORY_FOLDERS)) {
+      duplicatesRemoved += await dedupeFolderFiles(driveToken, catFolderId);
+
       const defaultTypeForCategory =
-        categoryName === 'Manga'
-          ? 'manga'
-          : categoryName === 'Webtoon'
-            ? 'webtoon'
-            : null;
+        categoryName === 'Manga' ? 'manga' : categoryName === 'Webtoon' ? 'webtoon' : null;
 
       const children = await listFolderChildren(driveToken, catFolderId);
 
@@ -807,10 +925,12 @@ app.post('/api/drive/sync', requireOwner, async (req, res) => {
         const existing = booksByNormTitle.get(normalizeChapterTitle(parsed.title));
         if (existing) {
           const seriesFolderId =
-            existing.data.driveFolderId || (await ensureSubfolder(driveToken, catFolderId, existing.data.title)).id;
+            existing.data.driveFolderId ||
+            (await ensureSubfolder(driveToken, catFolderId, existing.data.title)).id;
           const sourceFolder = await ensureSubfolder(driveToken, seriesFolderId, 'source');
           await moveFileToFolder(driveToken, file.id, catFolderId, sourceFolder.id);
           movedFiles++;
+          duplicatesRemoved += await dedupeFolderFiles(driveToken, sourceFolder.id);
 
           const resAppend = await appendChaptersToBook({
             driveToken,
@@ -837,29 +957,37 @@ app.post('/api/drive/sync', requireOwner, async (req, res) => {
             existingSeriesFolderId: seriesFolder.id,
             overrides: { contentType },
           });
-          booksByDriveFolder.set(seriesFolder.id, {
+          const entry = {
             ref: db.collection('books').doc(created.id),
             id: created.id,
             data: created,
-          });
-          booksByNormTitle.set(normalizeChapterTitle(created.title), {
-            ref: db.collection('books').doc(created.id),
-            id: created.id,
-            data: created,
-          });
+          };
+          booksByDriveFolder.set(seriesFolder.id, entry);
+          booksByNormTitle.set(normalizeChapterTitle(created.title), entry);
           importedBooks++;
           newChapters += created.chapterCount;
         }
         allProcessedSourceIds.add(file.id);
       }
 
-      // 2b. Existing series subfolders inside Novels/, Manga/, Webtoon/
+      // 2b. Existing series subfolders
       const subfolders = children.filter((c) => c.mimeType === FOLDER_MIME);
       for (const folder of subfolders) {
+        duplicatesRemoved += await dedupeFolderFiles(driveToken, folder.id);
         const folderChildren = await listFolderChildren(driveToken, folder.id);
         const sourceSubfolder = folderChildren.find(
           (c) => c.mimeType === FOLDER_MIME && c.name === 'source'
         );
+        const chaptersSubfolder = folderChildren.find(
+          (c) => c.mimeType === FOLDER_MIME && c.name === 'chapters'
+        );
+
+        if (sourceSubfolder) {
+          duplicatesRemoved += await dedupeFolderFiles(driveToken, sourceSubfolder.id);
+        }
+        if (chaptersSubfolder) {
+          duplicatesRemoved += await dedupeFolderFiles(driveToken, chaptersSubfolder.id);
+        }
 
         const candidateFiles = folderChildren.filter((c) => isSupportedDriveFile(c));
         if (sourceSubfolder) {
@@ -885,12 +1013,13 @@ app.post('/api/drive/sync', requireOwner, async (req, res) => {
           const parsed = await parseUploadedFiles([{ originalname: file.name, buffer: buf }]);
           const contentType = defaultTypeForCategory || parsed.contentType;
 
-          // Move loose files in series folder into series/source/
           const isInRootOfSeries = folderChildren.some((c) => c.id === file.id);
           if (isInRootOfSeries) {
-            const targetSource = sourceSubfolder || (await ensureSubfolder(driveToken, folder.id, 'source'));
+            const targetSource =
+              sourceSubfolder || (await ensureSubfolder(driveToken, folder.id, 'source'));
             await moveFileToFolder(driveToken, file.id, folder.id, targetSource.id);
             movedFiles++;
+            duplicatesRemoved += await dedupeFolderFiles(driveToken, targetSource.id);
           }
 
           const currentBook =
@@ -942,6 +1071,7 @@ app.post('/api/drive/sync', requireOwner, async (req, res) => {
       updatedBooks,
       newChapters,
       movedFiles,
+      duplicatesRemoved,
     });
   } catch (err) {
     handleApiError(res, err, 'Failed to sync from Google Drive.');

@@ -20,11 +20,13 @@ export function categoryForContentType(contentType) {
 }
 
 export function sanitizeFolderName(name) {
-  return String(name || 'Untitled')
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 120) || 'Untitled';
+  return (
+    String(name || 'Untitled')
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120) || 'Untitled'
+  );
 }
 
 export class DriveAuthError extends Error {
@@ -57,9 +59,9 @@ export async function listFolderChildren(token, folderId) {
   do {
     const params = new URLSearchParams({
       q,
-      fields: 'nextPageToken, files(id, name, mimeType, size, modifiedTime, parents)',
+      fields: 'nextPageToken, files(id, name, mimeType, size, md5Checksum, modifiedTime, parents)',
       pageSize: '200',
-      orderBy: 'name',
+      orderBy: 'modifiedTime desc',
     });
     if (pageToken) params.set('pageToken', pageToken);
 
@@ -75,28 +77,76 @@ export async function listFolderChildren(token, folderId) {
   return files;
 }
 
-export async function findChildByName(token, parentId, name, mimeType = null) {
+export async function findChildrenByName(token, parentId, name, mimeType = null) {
   const escaped = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   let q = `'${parentId}' in parents and name = '${escaped}' and trashed = false`;
   if (mimeType) q += ` and mimeType = '${mimeType}'`;
 
   const params = new URLSearchParams({
     q,
-    fields: 'files(id, name, mimeType, modifiedTime)',
-    pageSize: '5',
+    fields: 'files(id, name, mimeType, md5Checksum, modifiedTime)',
+    pageSize: '50',
+    orderBy: 'modifiedTime desc',
   });
   const res = await driveFetch(
     token,
     `https://www.googleapis.com/drive/v3/files?${params.toString()}`
   );
   const data = await res.json();
-  return data.files?.[0] || null;
+  return data.files || [];
+}
+
+export async function trashDriveFile(token, fileId) {
+  await driveFetch(
+    token,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trashed: true }),
+    }
+  );
+}
+
+/**
+ * Removes duplicate non-folder files in a folder (matching by exact name or identical md5Checksum),
+ * keeping the most recently modified copy and trashing duplicates.
+ */
+export async function dedupeFolderFiles(token, folderId) {
+  const children = await listFolderChildren(token, folderId);
+  const seenNames = new Set();
+  const seenMd5 = new Set();
+  const duplicateIds = [];
+
+  // children are already ordered by modifiedTime desc, so first seen is newest
+  for (const file of children) {
+    if (file.mimeType === FOLDER_MIME) continue;
+    const normName = String(file.name || '').trim().toLowerCase();
+    const md5 = file.md5Checksum || '';
+
+    if (seenNames.has(normName) || (md5 && seenMd5.has(md5))) {
+      duplicateIds.push(file.id);
+    } else {
+      seenNames.add(normName);
+      if (md5) seenMd5.add(md5);
+    }
+  }
+
+  if (duplicateIds.length > 0) {
+    await mapWithConcurrency(duplicateIds, 6, async (id) => {
+      await trashDriveFile(token, id);
+    });
+  }
+
+  return duplicateIds.length;
 }
 
 export async function ensureSubfolder(token, parentId, name) {
   const safeName = sanitizeFolderName(name);
-  const existing = await findChildByName(token, parentId, safeName, FOLDER_MIME);
-  if (existing) return existing;
+  const existing = await findChildrenByName(token, parentId, safeName, FOLDER_MIME);
+  if (existing.length > 0) {
+    return existing[0];
+  }
 
   const res = await driveFetch(token, 'https://www.googleapis.com/drive/v3/files?fields=id,name', {
     method: 'POST',
@@ -133,8 +183,8 @@ export async function uploadFileMultipart(
   const multipartBody = Buffer.concat([preamble, bodyBuf, epilogue]);
 
   const url = existingFileId
-    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id,name,modifiedTime`
-    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime`;
+    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id,name,md5Checksum,modifiedTime`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,md5Checksum,modifiedTime`;
 
   const res = await driveFetch(token, url, {
     method: existingFileId ? 'PATCH' : 'POST',
@@ -146,18 +196,41 @@ export async function uploadFileMultipart(
   return res.json();
 }
 
-export async function upsertJsonFile(token, parentId, name, jsonObj, existingFileId = null) {
+/**
+ * Upserts a file by exact name in parentId: updates the newest existing copy in-place
+ * and automatically trashes any duplicate copies with the same name.
+ */
+export async function upsertFileByName(token, { parentId, name, mimeType, body, existingFileId = null }) {
   let targetId = existingFileId;
-  if (!targetId) {
-    const found = await findChildByName(token, parentId, name);
-    targetId = found?.id || null;
+  const matches = await findChildrenByName(token, parentId, name);
+  if (!targetId && matches.length > 0) {
+    targetId = matches[0].id;
   }
+
+  // Trash any duplicate copies with the same name
+  const dupes = matches.filter((m) => m.id !== targetId);
+  if (dupes.length > 0) {
+    await mapWithConcurrency(dupes, 6, async (d) => {
+      await trashDriveFile(token, d.id);
+    });
+  }
+
   return uploadFileMultipart(token, {
+    parentId,
+    name,
+    mimeType,
+    body,
+    existingFileId: targetId,
+  });
+}
+
+export async function upsertJsonFile(token, parentId, name, jsonObj, existingFileId = null) {
+  return upsertFileByName(token, {
     parentId,
     name,
     mimeType: 'application/json',
     body: JSON.stringify(jsonObj),
-    existingFileId: targetId,
+    existingFileId,
   });
 }
 
@@ -189,9 +262,6 @@ export async function moveFileToFolder(token, fileId, fromParentId, toParentId) 
   return res.json();
 }
 
-/**
- * Runs async tasks with bounded concurrency so large chapter uploads to Drive stay fast and reliable.
- */
 export async function mapWithConcurrency(items, concurrency, worker) {
   const results = new Array(items.length);
   let nextIdx = 0;

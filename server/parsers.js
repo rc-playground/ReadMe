@@ -276,10 +276,14 @@ async function parseEpubBuffer(buffer, originalName) {
   const synopsis = rawDesc ? cleanText(cheerio.load(rawDesc).text()).slice(0, 4800) : '';
 
   const subjectNodes = toArray(metadata['dc:subject'] || metadata.subject);
-  const tags = subjectNodes
-    .map((n) => extractTextValue(n))
-    .filter(Boolean)
-    .slice(0, 12);
+  const tags = Array.from(
+    new Set(
+      subjectNodes
+        .flatMap((n) => extractTextValue(n).split(/[,;|]+/))
+        .map((t) => t.trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 12);
 
   let coverDataUrl = '';
   let coverBuffer = null;

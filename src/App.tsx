@@ -196,7 +196,11 @@ export default function App() {
 
       try {
         const res = await syncFromDrive();
-        const totalChanges = res.importedBooks + res.updatedBooks + res.newChapters;
+        const totalChanges =
+          res.importedBooks +
+          res.updatedBooks +
+          res.newChapters +
+          (res.duplicatesRemoved || 0);
         if (totalChanges > 0) {
           const parts = [];
           if (res.importedBooks > 0)
@@ -204,6 +208,10 @@ export default function App() {
           if (res.updatedBooks > 0) parts.push(`${res.updatedBooks} updated`);
           if (res.newChapters > 0)
             parts.push(`${res.newChapters} new chapter${res.newChapters === 1 ? '' : 's'}`);
+          if ((res.duplicatesRemoved || 0) > 0)
+            parts.push(
+              `${res.duplicatesRemoved} duplicate${res.duplicatesRemoved === 1 ? '' : 's'} cleaned`
+            );
           setSyncBanner({
             kind: 'success',
             text: `Drive sync complete: ${parts.join(' · ')}.`,

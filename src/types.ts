@@ -106,6 +106,7 @@ export interface DriveSyncResult {
   updatedBooks: number;
   newChapters: number;
   movedFiles: number;
+  duplicatesRemoved?: number;
 }
 
 export const DEFAULT_PREFERENCES: Omit<ReaderPreferences, 'ownerId' | 'updatedAt'> = {

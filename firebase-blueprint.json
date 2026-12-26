@@ -1,0 +1,316 @@
+{
+  "entities": {
+    "Book": {
+      "title": "Book",
+      "description": "A novel, ebook, or manga series in the user's personal reading library.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Book or series title.",
+          "maxLength": 300
+        },
+        "author": {
+          "type": "string",
+          "description": "Author name.",
+          "maxLength": 200
+        },
+        "synopsis": {
+          "type": "string",
+          "description": "Book summary or blurb.",
+          "maxLength": 5000
+        },
+        "contentType": {
+          "type": "string",
+          "description": "Format category: webnovel, ebook, or manga.",
+          "pattern": "^(webnovel|ebook|manga)$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Reading shelf status.",
+          "pattern": "^(reading|plan_to_read|completed|on_hold|dropped)$"
+        },
+        "tags": {
+          "type": "array",
+          "description": "Genre or custom tags (up to 20)."
+        },
+        "coverDataUrl": {
+          "type": "string",
+          "description": "Base64 data URL or HTTPS URL for the book cover.",
+          "maxLength": 450000
+        },
+        "chapterCount": {
+          "type": "integer",
+          "description": "Total number of chapters ingested."
+        },
+        "currentChapterNumber": {
+          "type": "integer",
+          "description": "Exact chapter number currently being read (0 if not started)."
+        },
+        "currentChapterId": {
+          "type": "string",
+          "description": "Document ID of the current chapter.",
+          "maxLength": 128
+        },
+        "totalWords": {
+          "type": "integer",
+          "description": "Total word count across all text chapters."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp.",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp.",
+          "maxLength": 64
+        },
+        "lastReadAt": {
+          "type": "string",
+          "description": "ISO 8601 last read timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "author",
+        "contentType",
+        "status",
+        "chapterCount",
+        "currentChapterNumber",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Chapter": {
+      "title": "Chapter",
+      "description": "A single text or manga chapter belonging to a book (written by server ingestion).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128
+        },
+        "bookId": {
+          "type": "string",
+          "description": "Parent book document ID.",
+          "maxLength": 128
+        },
+        "chapterNumber": {
+          "type": "integer",
+          "description": "1-based sequential chapter index."
+        },
+        "title": {
+          "type": "string",
+          "description": "Chapter title.",
+          "maxLength": 300
+        },
+        "chapterType": {
+          "type": "string",
+          "description": "Chapter content type: text or images.",
+          "pattern": "^(text|images)$"
+        },
+        "content": {
+          "type": "string",
+          "description": "Cleaned chapter text separated by blank lines.",
+          "maxLength": 800000
+        },
+        "pages": {
+          "type": "array",
+          "description": "Ordered array of image data URLs for manga chapters."
+        },
+        "wordCount": {
+          "type": "integer",
+          "description": "Word count for text chapters."
+        },
+        "readTimeMinutes": {
+          "type": "integer",
+          "description": "Estimated reading time in minutes."
+        },
+        "contentHash": {
+          "type": "string",
+          "description": "SHA-256 fingerprint for deduplicating chapter updates.",
+          "maxLength": 64
+        },
+        "addedAt": {
+          "type": "string",
+          "description": "ISO 8601 timestamp when chapter was added.",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "ownerId",
+        "bookId",
+        "chapterNumber",
+        "title",
+        "chapterType",
+        "wordCount",
+        "readTimeMinutes",
+        "contentHash",
+        "addedAt"
+      ]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "A user bookmark or note attached to a specific chapter.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128
+        },
+        "bookId": {
+          "type": "string",
+          "description": "Parent book document ID.",
+          "maxLength": 128
+        },
+        "chapterId": {
+          "type": "string",
+          "description": "Bookmarked chapter document ID.",
+          "maxLength": 128
+        },
+        "chapterNumber": {
+          "type": "integer",
+          "description": "Chapter number for quick display."
+        },
+        "chapterTitle": {
+          "type": "string",
+          "description": "Chapter title snapshot.",
+          "maxLength": 300
+        },
+        "excerpt": {
+          "type": "string",
+          "description": "Optional highlighted excerpt.",
+          "maxLength": 1000
+        },
+        "note": {
+          "type": "string",
+          "description": "Personal note for this bookmark.",
+          "maxLength": 4000
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp.",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 update timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "ownerId",
+        "bookId",
+        "chapterId",
+        "chapterNumber",
+        "chapterTitle",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReaderPreferences": {
+      "title": "ReaderPreferences",
+      "description": "Synced typography, theme, and reading stats for the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128
+        },
+        "theme": {
+          "type": "string",
+          "description": "Reader theme preset.",
+          "pattern": "^(fenrir|oled|slate|sepia|light)$"
+        },
+        "fontFamily": {
+          "type": "string",
+          "description": "Reader font family.",
+          "pattern": "^(sans|serif|literata|mono)$"
+        },
+        "fontSize": {
+          "type": "integer",
+          "description": "Font size in pixels (14-28)."
+        },
+        "lineHeight": {
+          "type": "number",
+          "description": "Line height multiplier (1.4-2.2)."
+        },
+        "paragraphSpacing": {
+          "type": "number",
+          "description": "Paragraph spacing in em (0.8-2.2)."
+        },
+        "maxWidth": {
+          "type": "integer",
+          "description": "Max reading column width in px (560-1040)."
+        },
+        "textAlign": {
+          "type": "string",
+          "description": "Text alignment: left or justify.",
+          "pattern": "^(left|justify)$"
+        },
+        "totalChaptersRead": {
+          "type": "integer",
+          "description": "Cumulative chapters opened/read."
+        },
+        "totalWordsRead": {
+          "type": "integer",
+          "description": "Cumulative words read."
+        },
+        "readingStreakDays": {
+          "type": "integer",
+          "description": "Current daily reading streak."
+        },
+        "lastReadDate": {
+          "type": "string",
+          "description": "YYYY-MM-DD of last reading activity.",
+          "maxLength": 16
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 update timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "ownerId",
+        "theme",
+        "fontFamily",
+        "fontSize",
+        "lineHeight",
+        "paragraphSpacing",
+        "maxWidth",
+        "textAlign",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/books/{bookId}": {
+      "schema": "Book",
+      "description": "Personal library books, web novels, and manga."
+    },
+    "/chapters/{chapterId}": {
+      "schema": "Chapter",
+      "description": "Server-ingested chapters belonging to books."
+    },
+    "/bookmarks/{bookmarkId}": {
+      "schema": "Bookmark",
+      "description": "User bookmarks and notes per chapter."
+    },
+    "/preferences/{userId}": {
+      "schema": "ReaderPreferences",
+      "description": "Synced reader appearance preferences and stats."
+    }
+  }
+}

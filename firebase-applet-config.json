@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyBynbQZXXr_x28AkLF5c5e_p-uuQIRrFIU",
+  "appId": "1:681349806412:web:413f59eaf99144fda237e9",
+  "authDomain": "charged-almanac-v4flp.firebaseapp.com",
+  "messagingSenderId": "681349806412",
+  "projectId": "charged-almanac-v4flp",
+  "projectNumber": "681349806412",
+  "storageBucket": "charged-almanac-v4flp.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "readme-db"
+}

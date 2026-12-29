@@ -134,6 +134,51 @@ async function makeCoverDataUrl(file?: File): Promise<string> {
   }
 }
 
+const OPTIMIZE_THRESHOLD_BYTES = 350 * 1024;
+const MAX_PAGE_WIDTH = 1600;
+
+async function optimizeMangaImage(file: File): Promise<{ blob: Blob; ext: string }> {
+  const origExt = (file.name.match(/\.[^.]+$/) || ['.jpg'])[0].toLowerCase();
+  if (file.size <= OPTIMIZE_THRESHOLD_BYTES || origExt === '.gif') {
+    return { blob: file, ext: origExt };
+  }
+
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const scale = bitmap.width > MAX_PAGE_WIDTH ? MAX_PAGE_WIDTH / bitmap.width : 1;
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { blob: file, ext: origExt };
+      ctx.drawImage(bitmap, 0, 0, w, h);
+
+      // Prefer WebP for crisp manga line art at ~8-10x smaller file size; fallback to JPEG
+      const webpBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/webp', 0.84)
+      );
+      if (webpBlob && webpBlob.type === 'image/webp' && webpBlob.size < file.size) {
+        return { blob: webpBlob, ext: '.webp' };
+      }
+
+      const jpgBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', 0.85)
+      );
+      if (jpgBlob && jpgBlob.size < file.size) {
+        return { blob: jpgBlob, ext: '.jpg' };
+      }
+      return { blob: file, ext: origExt };
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return { blob: file, ext: origExt };
+  }
+}
+
 export interface PackedMangaUpload {
   cbzBatches: File[];
   preview: UploadPreview;
@@ -144,11 +189,12 @@ export interface PackedMangaUpload {
 
 /**
  * Packs loose manga images or a dropped/selected manga folder (flat or chapter-subfoldered)
- * into Cloud Run-safe <= 20 MB .cbz batches and builds an instant client-side preview.
+ * into Cloud Run-safe <= 12 MB .cbz batches (optimizing oversized scans) and builds an instant preview.
  */
 export async function packMangaImagesToCbz(
   entries: FileWithRelPath[],
-  maxBatchBytes = 20 * 1024 * 1024
+  maxBatchBytes = 12 * 1024 * 1024,
+  onPackProgress?: (done: number, total: number) => void
 ): Promise<PackedMangaUpload> {
   const imageEntries = entries
     .filter((e) => isImageFile(e.file))
@@ -158,10 +204,6 @@ export async function packMangaImagesToCbz(
     throw new Error('No supported manga images (JPG, PNG, WebP, GIF) were found.');
   }
 
-  // Inspect path depth to infer Series Title and Chapter Folders:
-  // - Depth 1 (["GK1_0.jpg"]): loose files -> Title "Uploaded Manga", Chapter "Chapter 1"
-  // - Depth 2 (["Ace Attorney Investigations 1", "GK1_0.jpg"]): single volume folder
-  // - Depth 3+ (["Series", "Chapter 1", "001.jpg"]): multi-chapter folder
   const splitPaths = imageEntries.map((e) => ({
     ...e,
     parts: e.relPath.replace(/\\/g, '/').split('/').filter(Boolean),
@@ -171,16 +213,16 @@ export async function packMangaImagesToCbz(
     splitPaths.map((p) => (p.parts.length >= 2 ? p.parts[0] : '')).filter(Boolean)
   );
   const seriesTitle =
-    topFolders.size === 1 ? sanitizeSegment(Array.from(topFolders)[0], 'Uploaded Manga') : 'Uploaded Manga';
+    topFolders.size === 1
+      ? sanitizeSegment(Array.from(topFolders)[0], 'Uploaded Manga')
+      : 'Uploaded Manga';
 
   const groups = new Map<string, File[]>();
   for (const item of splitPaths) {
     let chapterName = 'Chapter 1';
     if (item.parts.length >= 3) {
-      // Subfolder immediately containing the image is the chapter name
       chapterName = sanitizeSegment(item.parts[item.parts.length - 2], 'Chapter 1');
     } else if (item.parts.length === 2) {
-      // Flat folder of images (e.g. "Ace Attorney Investigations 1/GK1_0.jpg")
       chapterName = sanitizeSegment(item.parts[0], 'Chapter 1');
     }
     if (!groups.has(chapterName)) groups.set(chapterName, []);
@@ -195,25 +237,26 @@ export async function packMangaImagesToCbz(
     allSortedImages.push(...chFiles);
   }
 
-  const totalBytes = allSortedImages.reduce((sum, f) => sum + f.size, 0);
   const [contentType, coverDataUrl] = await Promise.all([
     detectMangaOrWebtoon(allSortedImages),
     makeCoverDataUrl(allSortedImages[0]),
   ]);
 
-  // Pack chapters into <= maxBatchBytes CBZ batches so large manga volumes never exceed Cloud Run limits
+  // Optimize oversized scans & pack into <= 12 MB CBZ batches so Cloud Run never hits OOM or 32 MB limits
   const cbzBatches: File[] = [];
   let currentZip = new JSZip();
   let currentBytes = 0;
   let currentHasFiles = false;
   let batchIndex = 1;
+  let optimizedTotalBytes = 0;
+  let processedImages = 0;
 
   const flushBatch = async () => {
     if (!currentHasFiles) return;
     const blob = await currentZip.generateAsync({ type: 'blob', compression: 'STORE' });
     const safeTitle = seriesTitle.replace(/\s+/g, '_');
     const fileName =
-      cbzBatches.length === 0 && sortedChapterNames.length === 1 && totalBytes <= maxBatchBytes
+      cbzBatches.length === 0 && sortedChapterNames.length === 1 && processedImages === allSortedImages.length
         ? `${safeTitle}.cbz`
         : `${safeTitle}_part${String(batchIndex).padStart(2, '0')}.cbz`;
     cbzBatches.push(new File([blob], fileName, { type: 'application/zip' }));
@@ -225,27 +268,36 @@ export async function packMangaImagesToCbz(
 
   for (const chName of sortedChapterNames) {
     const chFiles = groups.get(chName)!;
-    const chBytes = chFiles.reduce((sum, f) => sum + f.size, 0);
+    const optimizedPages: Array<{ blob: Blob; ext: string }> = [];
+    let chBytes = 0;
 
-    // If a single flat folder is larger than maxBatchBytes (e.g. a 200-page volume),
-    // split cleanly into Volume Part 1, Part 2... so every batch stays under Cloud Run's 32 MB limit
+    for (const f of chFiles) {
+      const opt = await optimizeMangaImage(f);
+      optimizedPages.push(opt);
+      chBytes += opt.blob.size;
+      optimizedTotalBytes += opt.blob.size;
+      processedImages++;
+      onPackProgress?.(processedImages, allSortedImages.length);
+    }
+
     if (chBytes > maxBatchBytes) {
       if (currentHasFiles) await flushBatch();
       let partNum = 1;
       let partBytes = 0;
       let partFolder = currentZip.folder(`${chName} (Part ${partNum})`)!;
-      for (let i = 0; i < chFiles.length; i++) {
-        const f = chFiles[i];
-        if (partBytes > 0 && partBytes + f.size > maxBatchBytes) {
+      for (let i = 0; i < optimizedPages.length; i++) {
+        const page = optimizedPages[i];
+        if (partBytes > 0 && partBytes + page.blob.size > maxBatchBytes) {
           currentHasFiles = true;
           await flushBatch();
           partNum++;
           partBytes = 0;
           partFolder = currentZip.folder(`${chName} (Part ${partNum})`)!;
         }
-        const ext = (f.name.match(/\.[^.]+$/) || ['.jpg'])[0].toLowerCase();
-        partFolder.file(`${String(i + 1).padStart(4, '0')}${ext}`, f, { compression: 'STORE' });
-        partBytes += f.size;
+        partFolder.file(`${String(i + 1).padStart(4, '0')}${page.ext}`, page.blob, {
+          compression: 'STORE',
+        });
+        partBytes += page.blob.size;
         currentHasFiles = true;
       }
       await flushBatch();
@@ -257,9 +309,10 @@ export async function packMangaImagesToCbz(
     }
 
     const folder = currentZip.folder(chName)!;
-    chFiles.forEach((f, idx) => {
-      const ext = (f.name.match(/\.[^.]+$/) || ['.jpg'])[0].toLowerCase();
-      folder.file(`${String(idx + 1).padStart(4, '0')}${ext}`, f, { compression: 'STORE' });
+    optimizedPages.forEach((page, idx) => {
+      folder.file(`${String(idx + 1).padStart(4, '0')}${page.ext}`, page.blob, {
+        compression: 'STORE',
+      });
     });
     currentBytes += chBytes;
     currentHasFiles = true;
@@ -291,7 +344,7 @@ export async function packMangaImagesToCbz(
     cbzBatches,
     preview,
     imageCount: allSortedImages.length,
-    totalBytes,
+    totalBytes: optimizedTotalBytes,
     summaryLabel: `${seriesTitle} — ${allSortedImages.length} images across ${sortedChapterNames.length} chapter${sortedChapterNames.length === 1 ? '' : 's'}`,
   };
 }

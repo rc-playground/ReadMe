@@ -78,6 +78,10 @@ function getCachedJson(key) {
 }
 
 function setCachedJson(key, data) {
+  // Never cache large image-chapter payloads in RAM (prevents Cloud Run OOM on multi-batch manga uploads)
+  if (data && typeof data === 'object' && data.chapterType === 'images') {
+    return;
+  }
   if (driveJsonCache.size >= CACHE_MAX) {
     const oldestKey = driveJsonCache.keys().next().value;
     if (oldestKey) driveJsonCache.delete(oldestKey);
@@ -323,7 +327,6 @@ async function uploadChaptersToDrive(driveToken, chaptersFolderId, preparedChapt
       addedAt: now,
     };
     const uploaded = await upsertJsonFile(driveToken, chaptersFolderId, filename, payload);
-    setCachedJson(`file:${uploaded.id}`, payload);
     driveFileByChapterNum.set(ch.chapterNumber, uploaded.id);
   });
 
@@ -902,7 +905,7 @@ app.post('/api/books/import', requireOwner, upload.array('files', 500), async (r
         libraryState: state,
         book: existingBook,
         parsed,
-        sourceFiles: req.files,
+        sourceFiles: req.body.skipSourceBackup === 'true' ? [] : req.files,
       });
       return res.status(200).json({
         ...existingBook,
@@ -925,7 +928,7 @@ app.post('/api/books/import', requireOwner, upload.array('files', 500), async (r
       ownerId: req.user.uid,
       libraryState: state,
       parsed,
-      sourceFiles: req.files,
+      sourceFiles: req.body.skipSourceBackup === 'true' ? [] : req.files,
       overrides: {
         title: req.body.title,
         author: req.body.author,
@@ -959,7 +962,7 @@ app.post('/api/books/:bookId/append', requireOwner, upload.array('files', 500), 
       libraryState: state,
       book,
       parsed,
-      sourceFiles: req.files,
+      sourceFiles: req.body.skipSourceBackup === 'true' ? [] : req.files,
     });
 
     res.json(result);

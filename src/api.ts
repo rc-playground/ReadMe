@@ -27,6 +27,7 @@ export interface UploadProgressState {
 interface UploadOptions {
   onProgress?: (progress: UploadProgressState) => void;
   signal?: AbortSignal;
+  skipSourceBackup?: boolean;
 }
 
 export class DriveAuthNeededError extends Error {
@@ -284,6 +285,9 @@ export async function importBook(
   if (meta.coverDataUrl !== undefined) {
     form.append('coverDataUrl', meta.coverDataUrl);
   }
+  if (options?.skipSourceBackup) {
+    form.append('skipSourceBackup', 'true');
+  }
 
   return postFormWithProgress<Book>(
     '/api/books/import',
@@ -302,6 +306,9 @@ export async function appendChapters(
 ): Promise<{ addedCount: number; skippedCount: number; totalChapters: number }> {
   const form = new FormData();
   files.forEach((f) => form.append('files', f));
+  if (options?.skipSourceBackup) {
+    form.append('skipSourceBackup', 'true');
+  }
 
   return postFormWithProgress<{ addedCount: number; skippedCount: number; totalChapters: number }>(
     `/api/books/${encodeURIComponent(bookId)}/append`,

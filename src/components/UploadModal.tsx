@@ -118,7 +118,16 @@ export function UploadModal({
         totalBytes: imageEntries.reduce((sum, e) => sum + e.file.size, 0),
       });
       try {
-        const packed = await packMangaImagesToCbz(imageEntries);
+        const totalOrigBytes = imageEntries.reduce((sum, e) => sum + e.file.size, 0);
+        const packed = await packMangaImagesToCbz(imageEntries, 12 * 1024 * 1024, (done, total) => {
+          const pct = total > 0 ? Math.min(99, Math.round((done / total) * 100)) : 0;
+          setProgress({
+            phase: 'uploading',
+            percent: pct,
+            loadedBytes: Math.round((done / Math.max(1, total)) * totalOrigBytes),
+            totalBytes: totalOrigBytes,
+          });
+        });
         setFiles(packed.cbzBatches);
         setPackedSummary({
           label: packed.summaryLabel,
@@ -242,8 +251,25 @@ export function UploadModal({
     });
 
     try {
-      // Upload packed manga batches sequentially so large volumes stay under Cloud Run's 32 MB limit
+      const runWithRetry = async <T,>(fn: () => Promise<T>, retries = 2): Promise<T> => {
+        let lastErr: unknown;
+        for (let attempt = 0; attempt <= retries; attempt++) {
+          try {
+            return await fn();
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') throw err;
+            lastErr = err;
+            if (attempt < retries) {
+              await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+            }
+          }
+        }
+        throw lastErr;
+      };
+
+      // Upload packed manga batches sequentially so large volumes stay well under Cloud Run limits
       const isBatchedUpload = Boolean(packedSummary && files.length > 1);
+      const skipBackup = Boolean(packedSummary);
 
       if (mode === 'append' && existingBook) {
         if (isBatchedUpload) {
@@ -252,28 +278,39 @@ export function UploadModal({
           let latestTotal = existingBook.chapterCount;
           let uploadedSoFar = 0;
           for (const batchFile of files) {
-            const res = await appendChapters(existingBook.id, [batchFile], {
-              onProgress: (p) => {
-                const loaded = uploadedSoFar + p.loadedBytes;
-                setProgress({
-                  phase: p.phase,
-                  percent: totalAllBytes > 0 ? Math.min(100, Math.round((loaded / totalAllBytes) * 100)) : p.percent,
-                  loadedBytes: loaded,
-                  totalBytes: totalAllBytes,
-                });
-              },
-              signal: controller.signal,
-            });
+            const res = await runWithRetry(() =>
+              appendChapters(existingBook.id, [batchFile], {
+                skipSourceBackup: true,
+                onProgress: (p) => {
+                  const loaded = uploadedSoFar + p.loadedBytes;
+                  setProgress({
+                    phase: p.phase,
+                    percent:
+                      totalAllBytes > 0
+                        ? Math.min(100, Math.round((loaded / totalAllBytes) * 100))
+                        : p.percent,
+                    loadedBytes: loaded,
+                    totalBytes: totalAllBytes,
+                  });
+                },
+                signal: controller.signal,
+              })
+            );
             uploadedSoFar += batchFile.size;
             totalAdded += res.addedCount;
             totalSkipped += res.skippedCount;
             latestTotal = res.totalChapters;
           }
-          const combined = { addedCount: totalAdded, skippedCount: totalSkipped, totalChapters: latestTotal };
+          const combined = {
+            addedCount: totalAdded,
+            skippedCount: totalSkipped,
+            totalChapters: latestTotal,
+          };
           setAppendResult(combined);
           onAppended?.(combined);
         } else {
           const res = await appendChapters(existingBook.id, files, {
+            skipSourceBackup: skipBackup,
             onProgress: setProgress,
             signal: controller.signal,
           });
@@ -298,40 +335,53 @@ export function UploadModal({
         if (isBatchedUpload) {
           let uploadedSoFar = 0;
           const firstBatch = files[0];
-          const created = await importBook([firstBatch], meta, {
-            onProgress: (p) => {
-              const loaded = uploadedSoFar + p.loadedBytes;
-              setProgress({
-                phase: p.phase,
-                percent: totalAllBytes > 0 ? Math.min(100, Math.round((loaded / totalAllBytes) * 100)) : p.percent,
-                loadedBytes: loaded,
-                totalBytes: totalAllBytes,
-              });
-            },
-            signal: controller.signal,
-          });
-          uploadedSoFar += firstBatch.size;
-
-          let latestTotal = created.chapterCount;
-          for (const batchFile of files.slice(1)) {
-            const res = await appendChapters(created.id, [batchFile], {
+          const created = await runWithRetry(() =>
+            importBook([firstBatch], meta, {
+              skipSourceBackup: true,
               onProgress: (p) => {
                 const loaded = uploadedSoFar + p.loadedBytes;
                 setProgress({
                   phase: p.phase,
-                  percent: totalAllBytes > 0 ? Math.min(100, Math.round((loaded / totalAllBytes) * 100)) : p.percent,
+                  percent:
+                    totalAllBytes > 0
+                      ? Math.min(100, Math.round((loaded / totalAllBytes) * 100))
+                      : p.percent,
                   loadedBytes: loaded,
                   totalBytes: totalAllBytes,
                 });
               },
               signal: controller.signal,
-            });
+            })
+          );
+          uploadedSoFar += firstBatch.size;
+
+          let latestTotal = created.chapterCount;
+          for (const batchFile of files.slice(1)) {
+            const res = await runWithRetry(() =>
+              appendChapters(created.id, [batchFile], {
+                skipSourceBackup: true,
+                onProgress: (p) => {
+                  const loaded = uploadedSoFar + p.loadedBytes;
+                  setProgress({
+                    phase: p.phase,
+                    percent:
+                      totalAllBytes > 0
+                        ? Math.min(100, Math.round((loaded / totalAllBytes) * 100))
+                        : p.percent,
+                    loadedBytes: loaded,
+                    totalBytes: totalAllBytes,
+                  });
+                },
+                signal: controller.signal,
+              })
+            );
             uploadedSoFar += batchFile.size;
             latestTotal = res.totalChapters;
           }
           onImported({ ...created, chapterCount: latestTotal });
         } else {
           const created = await importBook(files, meta, {
+            skipSourceBackup: skipBackup,
             onProgress: setProgress,
             signal: controller.signal,
           });

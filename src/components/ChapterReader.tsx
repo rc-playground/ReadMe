@@ -125,6 +125,14 @@ export function ChapterReader({
   const nextChapter =
     currentIdx >= 0 && currentIdx < chapters.length - 1 ? chapters[currentIdx + 1] : null;
 
+  const isImageBook = book.contentType === 'manga' || book.contentType === 'webtoon';
+  const isImageChapter =
+    chapter.chapterType === 'images' ||
+    loadedPages.length > 0 ||
+    (isImageBook && !loadedContent.trim());
+  const isChapterImages = (c: Chapter) =>
+    c.chapterType === 'images' || (c.pages?.length || 0) > 0 || isImageBook;
+
   const preloadImageUrls = (urls: string[]) => {
     if (typeof window === 'undefined') return;
     for (const url of urls) {
@@ -144,7 +152,7 @@ export function ChapterReader({
   useEffect(() => {
     lastTrackedChapterIdRef.current = chapter.id;
     const isInCurrentStream =
-      chapter.chapterType === 'images' &&
+      isImageChapter &&
       mangaMode === 'strip' &&
       mangaContinuousScroll &&
       streamChapterIdsRef.current.includes(chapter.id);
@@ -162,7 +170,7 @@ export function ChapterReader({
       window.speechSynthesis.cancel();
       setTtsPlaying(false);
     }
-  }, [chapter.id, chapter.chapterType, mangaMode, mangaContinuousScroll]);
+  }, [chapter.id, isImageChapter, mangaMode, mangaContinuousScroll]);
 
   // When turning continuous scroll off or switching to single page, collapse stream to active chapter
   useEffect(() => {
@@ -182,7 +190,7 @@ export function ChapterReader({
       const inlinePages = chapter.pages || [];
       setLoadedContent(chapter.content || '');
       setLoadedPages(inlinePages);
-      if (chapter.chapterType === 'images' && inlinePages.length > 0) {
+      if ((chapter.chapterType === 'images' || inlinePages.length > 0) && inlinePages.length > 0) {
         setChapterPagesMap((prev) => ({ ...prev, [chapter.id]: inlinePages }));
         preloadImageUrls(inlinePages);
       }
@@ -191,7 +199,7 @@ export function ChapterReader({
     }
 
     // If already cached in chapterPagesMap (from preloading / continuous scroll), render instantly
-    if (chapter.chapterType === 'images' && chapterPagesMap[chapter.id]?.length) {
+    if (isImageChapter && chapterPagesMap[chapter.id]?.length) {
       setLoadedPages(chapterPagesMap[chapter.id]);
       setContentLoading(false);
       return;
@@ -204,14 +212,14 @@ export function ChapterReader({
         const pages = data.pages || [];
         setLoadedContent(data.content || '');
         setLoadedPages(pages);
-        if (chapter.chapterType === 'images' && pages.length > 0) {
+        if (pages.length > 0) {
           setChapterPagesMap((prev) => ({ ...prev, [chapter.id]: pages }));
           preloadImageUrls(pages);
         }
         setContentLoading(false);
 
         // For text chapters, keep preloading next 1 chapter
-        if (chapter.chapterType !== 'images' && nextChapter?.driveFileId) {
+        if (pages.length === 0 && !isImageBook && nextChapter?.driveFileId) {
           fetchChapterContent(nextChapter).catch(() => {});
         }
       })
@@ -235,6 +243,7 @@ export function ChapterReader({
     chapter.content,
     chapter.pages,
     chapter.chapterType,
+    isImageBook,
     nextChapter?.id,
     nextChapter?.driveFileId,
     reloadNonce,
@@ -242,7 +251,7 @@ export function ChapterReader({
 
   // For Manga/Manhwa: preload ALL images for the active/tail chapter AND the next 3 chapters
   const tailChapterId =
-    chapter.chapterType === 'images' && mangaMode === 'strip' && mangaContinuousScroll
+    isImageChapter && mangaMode === 'strip' && mangaContinuousScroll
       ? streamChapterIds[streamChapterIds.length - 1] || chapter.id
       : chapter.id;
 
@@ -252,12 +261,12 @@ export function ChapterReader({
   );
 
   useEffect(() => {
-    if (chapter.chapterType !== 'images' || tailIdx < 0) return;
+    if (!isImageChapter || tailIdx < 0) return;
     let cancelled = false;
 
     const upcoming = chapters
       .slice(tailIdx + 1, tailIdx + 4)
-      .filter((c) => c.chapterType === 'images');
+      .filter((c) => isChapterImages(c));
 
     for (const target of upcoming) {
       if (chapterPagesMap[target.id]?.length) {
@@ -292,23 +301,23 @@ export function ChapterReader({
     return () => {
       cancelled = true;
     };
-  }, [chapter.chapterType, tailIdx, chapters, chapterPagesMap]);
+  }, [isImageChapter, isImageBook, tailIdx, chapters, chapterPagesMap]);
 
   // Count how many of the next 3 image chapters are already preloaded
   const preloadedAheadCount = useMemo(() => {
-    if (chapter.chapterType !== 'images' || currentIdx < 0) return 0;
+    if (!isImageChapter || currentIdx < 0) return 0;
     const nextThree = chapters
       .slice(currentIdx + 1, currentIdx + 4)
-      .filter((c) => c.chapterType === 'images');
+      .filter((c) => isChapterImages(c));
     return nextThree.filter(
       (c) => Boolean(chapterPagesMap[c.id]?.length) || (!c.driveFileId && (c.pages?.length || 0) > 0)
     ).length;
-  }, [chapter.chapterType, currentIdx, chapters, chapterPagesMap]);
+  }, [isImageChapter, isImageBook, currentIdx, chapters, chapterPagesMap]);
 
   // Continuous scroll: append the next chapter seamlessly when nearing the bottom
   useEffect(() => {
     if (
-      chapter.chapterType !== 'images' ||
+      !isImageChapter ||
       mangaMode !== 'strip' ||
       !mangaContinuousScroll ||
       contentLoading
@@ -328,7 +337,7 @@ export function ChapterReader({
         if (lastIndex < 0 || lastIndex >= chapters.length - 1) return;
 
         const nextCh = chapters[lastIndex + 1];
-        if (!nextCh || nextCh.chapterType !== 'images') return;
+        if (!nextCh || !isChapterImages(nextCh)) return;
         if (currentStream.includes(nextCh.id)) return;
 
         setStreamChapterIds((prev) => (prev.includes(nextCh.id) ? prev : [...prev, nextCh.id]));
@@ -357,7 +366,8 @@ export function ChapterReader({
     observer.observe(sentinel);
     return () => observer.disconnect();
   }, [
-    chapter.chapterType,
+    isImageChapter,
+    isImageBook,
     mangaMode,
     mangaContinuousScroll,
     contentLoading,
@@ -369,7 +379,7 @@ export function ChapterReader({
   // Track which chapter in the continuous scroll stream is currently visible and sync progress
   useEffect(() => {
     if (
-      chapter.chapterType !== 'images' ||
+      !isImageChapter ||
       mangaMode !== 'strip' ||
       !mangaContinuousScroll ||
       streamChapterIds.length <= 1
@@ -403,7 +413,7 @@ export function ChapterReader({
 
     return () => observer.disconnect();
   }, [
-    chapter.chapterType,
+    isImageChapter,
     mangaMode,
     mangaContinuousScroll,
     streamChapterIds,
@@ -412,12 +422,12 @@ export function ChapterReader({
   ]);
 
   const paragraphs = useMemo(() => {
-    if (chapter.chapterType === 'images') return [];
+    if (isImageChapter) return [];
     return (loadedContent || '')
       .split(/\n{2,}/)
       .map((p) => p.trim())
       .filter(Boolean);
-  }, [loadedContent, chapter.chapterType]);
+  }, [loadedContent, isImageChapter]);
 
   // Reading progress bar + auto-hide top bar on scroll down (Fenrir Realm behavior)
   useEffect(() => {
@@ -609,19 +619,18 @@ export function ChapterReader({
       {/* Main Centered Reading Column */}
       <main
         className={`mx-auto pt-24 pb-12 ${
-          chapter.chapterType === 'images' && mangaWidth === 0
+          isImageChapter && mangaWidth === 0
             ? 'px-0 sm:px-4'
             : 'px-5 sm:px-8 lg:px-12'
         }`}
         style={{
-          maxWidth:
-            chapter.chapterType === 'images'
-              ? mangaWidth === 0
-                ? '100%'
-                : `${mangaWidth}px`
-              : preferences.maxWidth === 0
-                ? '100%'
-                : `${preferences.maxWidth}px`,
+          maxWidth: isImageChapter
+            ? mangaWidth === 0
+              ? '100%'
+              : `${mangaWidth}px`
+            : preferences.maxWidth === 0
+              ? '100%'
+              : `${preferences.maxWidth}px`,
         }}
       >
         <div className="text-center mb-12">
@@ -670,7 +679,7 @@ export function ChapterReader({
               </button>
             )}
           </div>
-        ) : chapter.chapterType === 'images' ? (
+        ) : isImageChapter ? (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-center gap-2 px-4">
               <button
@@ -704,6 +713,35 @@ export function ChapterReader({
                   Continuous scroll: {mangaContinuousScroll ? 'On' : 'Off'}
                 </button>
               )}
+
+              {/* Direct inline image width slider for manga/manhwa */}
+              <div
+                className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs ${subtlePillBg}`}
+              >
+                <span style={{ color: theme.muted }}>Width</span>
+                <input
+                  type="range"
+                  min={320}
+                  max={1600}
+                  step={40}
+                  aria-label="Image width"
+                  value={mangaWidth === 0 ? 1600 : Math.min(1600, Math.max(320, mangaWidth))}
+                  onChange={(e) => onUpdatePreferences({ mangaWidth: Number(e.target.value) })}
+                  className="w-24 sm:w-32 cursor-pointer"
+                />
+                <span className="font-medium tabular-nums w-12 text-right">
+                  {mangaWidth === 0 ? 'Full' : `${mangaWidth}px`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdatePreferences({ mangaWidth: mangaWidth === 0 ? 840 : 0 })}
+                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium cursor-pointer ${
+                    mangaWidth === 0 ? 'bg-[#cf2925] text-[#fff1f2]' : hoverSurface
+                  }`}
+                >
+                  Full
+                </button>
+              </div>
             </div>
 
             {mangaMode === 'strip' ? (
@@ -863,7 +901,7 @@ export function ChapterReader({
 
         {/* Post-Chapter Navigation Footer */}
         {!(
-          chapter.chapterType === 'images' &&
+          isImageChapter &&
           mangaMode === 'strip' &&
           mangaContinuousScroll &&
           tailIdx < chapters.length - 1
@@ -906,7 +944,7 @@ export function ChapterReader({
       {/* Fenrir Realm Floating AA Settings Popover (anchored above dock) */}
       {showSettings && !dockHidden && (
         <div
-          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-2rem)] max-w-md rounded-xl border shadow-2xl p-5 space-y-5"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-2rem)] max-w-md max-h-[calc(100dvh-7rem)] overflow-y-auto rounded-xl border shadow-2xl p-5 space-y-5"
           style={{
             backgroundColor: theme.surface,
             borderColor: theme.border,
@@ -952,7 +990,7 @@ export function ChapterReader({
             })}
           </div>
 
-          {chapter.chapterType === 'images' ? (
+          {isImageChapter ? (
             /* Manga / Manhwa Reader QoL Settings */
             <div className="space-y-4 text-xs">
               {/* Reading mode */}
@@ -1062,7 +1100,7 @@ export function ChapterReader({
                     onClick={() => {
                       const current = mangaWidth === 0 ? 1600 : mangaWidth;
                       onUpdatePreferences({
-                        mangaWidth: clampStep(current, -40, 480, 1600),
+                        mangaWidth: clampStep(current, -40, 320, 1600),
                       });
                     }}
                     className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}
@@ -1072,11 +1110,11 @@ export function ChapterReader({
                   </button>
                   <input
                     type="range"
-                    min={480}
+                    min={320}
                     max={1600}
                     step={40}
                     aria-label="Custom image width"
-                    value={mangaWidth === 0 ? 1600 : Math.min(1600, Math.max(480, mangaWidth))}
+                    value={mangaWidth === 0 ? 1600 : Math.min(1600, Math.max(320, mangaWidth))}
                     onChange={(e) => onUpdatePreferences({ mangaWidth: Number(e.target.value) })}
                     className="flex-1 cursor-pointer"
                   />
@@ -1086,7 +1124,7 @@ export function ChapterReader({
                     onClick={() => {
                       const current = mangaWidth === 0 ? 1600 : mangaWidth;
                       onUpdatePreferences({
-                        mangaWidth: clampStep(current, 40, 480, 1600),
+                        mangaWidth: clampStep(current, 40, 320, 1600),
                       });
                     }}
                     className={`p-1.5 rounded-md border cursor-pointer shrink-0 ${hoverSurface}`}

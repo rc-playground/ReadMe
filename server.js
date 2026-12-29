@@ -58,7 +58,7 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 80 * 1024 * 1024, // 80 MB per file
-    files: 50,
+    files: 500,
   },
 });
 
@@ -856,7 +856,7 @@ app.delete('/api/bookmarks/:bookmarkId', requireOwner, async (req, res) => {
 });
 
 // Preview parsed book metadata & chapter list before importing (owner only)
-app.post('/api/books/preview', requireOwner, upload.array('files', 50), async (req, res) => {
+app.post('/api/books/preview', requireOwner, upload.array('files', 500), async (req, res) => {
   try {
     const parsed = await parseUploadedFiles(req.files);
     res.json({
@@ -882,7 +882,7 @@ app.post('/api/books/preview', requireOwner, upload.array('files', 50), async (r
 });
 
 // Import a book -> saves to Google Drive + library.json (owner only)
-app.post('/api/books/import', requireOwner, upload.array('files', 50), async (req, res) => {
+app.post('/api/books/import', requireOwner, upload.array('files', 500), async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
     const parsed = await parseUploadedFiles(req.files);
@@ -944,7 +944,7 @@ app.post('/api/books/import', requireOwner, upload.array('files', 50), async (re
 });
 
 // Append only NEW chapters to an existing ongoing book (owner only)
-app.post('/api/books/:bookId/append', requireOwner, upload.array('files', 50), async (req, res) => {
+app.post('/api/books/:bookId/append', requireOwner, upload.array('files', 500), async (req, res) => {
   try {
     const driveToken = getDriveToken(req);
     const { bookId } = req.params;

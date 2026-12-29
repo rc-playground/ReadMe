@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   FileText,
   FileUp,
+  FolderUp,
   ImagePlus,
   Loader2,
   Upload,
@@ -16,6 +17,13 @@ import {
   type UploadProgressState,
 } from '../api';
 import type { Book, ContentType, ReadingStatus, UploadPreview } from '../types';
+import {
+  extractDataTransferFiles,
+  fromFileList,
+  isImageFile,
+  packMangaImagesToCbz,
+  type FileWithRelPath,
+} from '../utils/mangaUpload';
 import { BookCover } from './BookCover';
 import { ModalDialog } from './ModalDialog';
 
@@ -42,10 +50,16 @@ export function UploadModal({
   onAppended,
 }: UploadModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const [files, setFiles] = useState<File[]>([]);
+  const [packedSummary, setPackedSummary] = useState<{
+    label: string;
+    totalBytes: number;
+    batchCount: number;
+  } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -82,14 +96,57 @@ export function UploadModal({
     setProgress(null);
   };
 
-  const handleFilesSelected = async (selectedList: FileList | File[]) => {
-    const arr = Array.from(selectedList);
-    if (arr.length === 0) return;
+  const handleEntriesSelected = async (entries: FileWithRelPath[]) => {
+    if (entries.length === 0) return;
 
     abortRef.current?.abort();
-    setFiles(arr);
     setError(null);
     setAppendResult(null);
+    setPackedSummary(null);
+
+    const imageEntries = entries.filter((e) => isImageFile(e.file));
+    const nonImageEntries = entries.filter((e) => !isImageFile(e.file));
+
+    // If the user selected/dropped manga images (loose JPG/PNG/WebP or a whole manga folder),
+    // pack them client-side into Cloud Run-safe .cbz batches with an instant preview!
+    if (imageEntries.length > 0 && nonImageEntries.length === 0) {
+      setParsing(true);
+      setProgress({
+        phase: 'updating',
+        percent: 100,
+        loadedBytes: 0,
+        totalBytes: imageEntries.reduce((sum, e) => sum + e.file.size, 0),
+      });
+      try {
+        const packed = await packMangaImagesToCbz(imageEntries);
+        setFiles(packed.cbzBatches);
+        setPackedSummary({
+          label: packed.summaryLabel,
+          totalBytes: packed.totalBytes,
+          batchCount: packed.cbzBatches.length,
+        });
+        if (mode === 'new') {
+          setPreview(packed.preview);
+          setTitle(packed.preview.title);
+          setAuthor(packed.preview.author);
+          setSynopsis(packed.preview.synopsis);
+          setContentType(packed.preview.contentType);
+          setTagsInput(packed.preview.tags.join(', '));
+          setCoverDataUrl(packed.preview.coverDataUrl);
+        }
+      } catch (err: unknown) {
+        setFiles([]);
+        setPreview(null);
+        setError(err instanceof Error ? err.message : 'Failed to prepare manga images.');
+      } finally {
+        setParsing(false);
+        setProgress(null);
+      }
+      return;
+    }
+
+    const arr = entries.map((e) => e.file);
+    setFiles(arr);
 
     if (mode === 'append') return;
 
@@ -130,6 +187,10 @@ export function UploadModal({
     }
   };
 
+  const handleFilesSelected = (selectedList: FileList | File[]) => {
+    void handleEntriesSelected(fromFileList(selectedList));
+  };
+
   const handleRemoveFile = (index: number) => {
     if (isBusy) return;
     const next = files.filter((_, i) => i !== index);
@@ -137,7 +198,17 @@ export function UploadModal({
     if (next.length === 0) {
       setPreview(null);
       setAppendResult(null);
+      setPackedSummary(null);
     }
+  };
+
+  const handleClearAllFiles = () => {
+    if (isBusy) return;
+    setFiles([]);
+    setPackedSummary(null);
+    setPreview(null);
+    setAppendResult(null);
+    setError(null);
   };
 
   const handleCoverUpload = (file?: File) => {
@@ -162,43 +233,110 @@ export function UploadModal({
     abortRef.current = controller;
     setSubmitting(true);
     setError(null);
+    const totalAllBytes = files.reduce((sum, f) => sum + f.size, 0);
     setProgress({
       phase: 'uploading',
       percent: 0,
       loadedBytes: 0,
-      totalBytes: files.reduce((sum, f) => sum + f.size, 0),
+      totalBytes: totalAllBytes,
     });
 
     try {
+      // Upload packed manga batches sequentially so large volumes stay under Cloud Run's 32 MB limit
+      const isBatchedUpload = Boolean(packedSummary && files.length > 1);
+
       if (mode === 'append' && existingBook) {
-        const res = await appendChapters(existingBook.id, files, {
-          onProgress: setProgress,
-          signal: controller.signal,
-        });
-        setAppendResult(res);
-        onAppended?.(res);
+        if (isBatchedUpload) {
+          let totalAdded = 0;
+          let totalSkipped = 0;
+          let latestTotal = existingBook.chapterCount;
+          let uploadedSoFar = 0;
+          for (const batchFile of files) {
+            const res = await appendChapters(existingBook.id, [batchFile], {
+              onProgress: (p) => {
+                const loaded = uploadedSoFar + p.loadedBytes;
+                setProgress({
+                  phase: p.phase,
+                  percent: totalAllBytes > 0 ? Math.min(100, Math.round((loaded / totalAllBytes) * 100)) : p.percent,
+                  loadedBytes: loaded,
+                  totalBytes: totalAllBytes,
+                });
+              },
+              signal: controller.signal,
+            });
+            uploadedSoFar += batchFile.size;
+            totalAdded += res.addedCount;
+            totalSkipped += res.skippedCount;
+            latestTotal = res.totalChapters;
+          }
+          const combined = { addedCount: totalAdded, skippedCount: totalSkipped, totalChapters: latestTotal };
+          setAppendResult(combined);
+          onAppended?.(combined);
+        } else {
+          const res = await appendChapters(existingBook.id, files, {
+            onProgress: setProgress,
+            signal: controller.signal,
+          });
+          setAppendResult(res);
+          onAppended?.(res);
+        }
       } else {
         const tags = tagsInput
           .split(',')
           .map((t) => t.trim())
           .filter(Boolean);
-        const created = await importBook(
-          files,
-          {
-            title: title.trim() || 'Untitled Book',
-            author: author.trim() || 'Unknown Author',
-            synopsis: synopsis.trim(),
-            contentType,
-            status,
-            tags,
-            coverDataUrl,
-          },
-          {
+        const meta = {
+          title: title.trim() || 'Untitled Book',
+          author: author.trim() || 'Unknown Author',
+          synopsis: synopsis.trim(),
+          contentType,
+          status,
+          tags,
+          coverDataUrl,
+        };
+
+        if (isBatchedUpload) {
+          let uploadedSoFar = 0;
+          const firstBatch = files[0];
+          const created = await importBook([firstBatch], meta, {
+            onProgress: (p) => {
+              const loaded = uploadedSoFar + p.loadedBytes;
+              setProgress({
+                phase: p.phase,
+                percent: totalAllBytes > 0 ? Math.min(100, Math.round((loaded / totalAllBytes) * 100)) : p.percent,
+                loadedBytes: loaded,
+                totalBytes: totalAllBytes,
+              });
+            },
+            signal: controller.signal,
+          });
+          uploadedSoFar += firstBatch.size;
+
+          let latestTotal = created.chapterCount;
+          for (const batchFile of files.slice(1)) {
+            const res = await appendChapters(created.id, [batchFile], {
+              onProgress: (p) => {
+                const loaded = uploadedSoFar + p.loadedBytes;
+                setProgress({
+                  phase: p.phase,
+                  percent: totalAllBytes > 0 ? Math.min(100, Math.round((loaded / totalAllBytes) * 100)) : p.percent,
+                  loadedBytes: loaded,
+                  totalBytes: totalAllBytes,
+                });
+              },
+              signal: controller.signal,
+            });
+            uploadedSoFar += batchFile.size;
+            latestTotal = res.totalChapters;
+          }
+          onImported({ ...created, chapterCount: latestTotal });
+        } else {
+          const created = await importBook(files, meta, {
             onProgress: setProgress,
             signal: controller.signal,
-          }
-        );
-        onImported(created);
+          });
+          onImported(created);
+        }
       }
     } catch (err: unknown) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -251,7 +389,11 @@ export function UploadModal({
             if (isBusy) return;
             e.preventDefault();
             setDragging(false);
-            if (e.dataTransfer.files) handleFilesSelected(e.dataTransfer.files);
+            if (e.dataTransfer) {
+              void extractDataTransferFiles(e.dataTransfer).then((entries) => {
+                if (entries.length > 0) void handleEntriesSelected(entries);
+              });
+            }
           }}
           onClick={() => !isBusy && fileInputRef.current?.click()}
           className={`rounded-lg border-2 border-dashed p-6 text-center transition ${
@@ -266,28 +408,85 @@ export function UploadModal({
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".epub,.txt,.md,.html,.xhtml,.htm,.zip,.cbz,.jpg,.jpeg,.png,.webp"
+            accept=".epub,.txt,.md,.html,.xhtml,.htm,.zip,.cbz,.jpg,.jpeg,.png,.webp,.gif,image/*"
             className="hidden"
             onChange={(e) => {
               if (e.target.files) handleFilesSelected(e.target.files);
               e.target.value = '';
             }}
           />
-          <div className="flex flex-col items-center gap-2">
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) handleFilesSelected(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <div className="flex flex-col items-center gap-2.5">
             <FileUp className="w-6 h-6 text-[var(--fg-muted)]" />
             <p className="text-sm font-medium text-[var(--fg)]">
               {files.length > 0
-                ? 'Click or drop to replace files'
-                : 'Drop EPUB, TXT, Markdown, HTML, ZIP, or CBZ files here'}
+                ? 'Click or drop to replace files or manga folder'
+                : 'Drop Manga folders, JPG/PNG/WebP pages, CBZ/ZIP, or EPUB/TXT/HTML here'}
             </p>
             <p className="text-xs text-[var(--fg-muted)]">
-              {mode === 'append' ? 'Only new chapters will be appended.' : 'Click to browse files.'}
+              {mode === 'append'
+                ? 'Only new chapters will be appended.'
+                : 'Supports loose manga page images, chapter folders, CBZ/ZIP, and EPUB.'}
             </p>
+            <div
+              className="flex flex-wrap items-center justify-center gap-2 pt-1"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--fg)] hover:bg-[var(--surface-elevated)] disabled:opacity-40 transition cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                Browse files
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => folderInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--fg)] hover:bg-[var(--surface-elevated)] disabled:opacity-40 transition cursor-pointer"
+              >
+                <FolderUp className="w-3.5 h-3.5" />
+                Browse manga folder
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Selected Files List */}
-        {files.length > 0 && (
+        {packedSummary ? (
+          <div className="flex items-center justify-between gap-3 rounded-md bg-[var(--surface-subtle)] px-3 py-2.5 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ImagePlus className="w-4 h-4 text-[var(--primary)] shrink-0" />
+              <span className="truncate font-medium text-[var(--fg)]">{packedSummary.label}</span>
+              <span className="text-[var(--fg-muted)] shrink-0 tabular-nums">
+                {formatBytes(packedSummary.totalBytes)}
+                {packedSummary.batchCount > 1 ? ` · ${packedSummary.batchCount} batches` : ''}
+              </span>
+            </div>
+            {!isBusy && (
+              <button
+                type="button"
+                onClick={handleClearAllFiles}
+                aria-label="Clear selected manga images"
+                className="p-1 rounded text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-elevated)] cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        ) : files.length > 0 && (
           <div className="space-y-1.5">
             {files.map((file, idx) => (
               <div

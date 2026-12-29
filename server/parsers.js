@@ -693,8 +693,11 @@ export async function parseUploadedFiles(files) {
         ],
       };
     }
-
-    throw new Error(`Unsupported file format "${ext}". Please upload EPUB, TXT, MD, HTML, ZIP, or CBZ.`);
+    if (!IMAGE_EXTS.has(ext)) {
+      throw new Error(
+        `Unsupported file format "${ext}". Please upload EPUB, TXT, MD, HTML, ZIP, CBZ, or Manga images (JPG, PNG, WebP).`
+      );
+    }
   }
 
   const sorted = [...files].sort((a, b) => naturalSort(a.originalname, b.originalname));
